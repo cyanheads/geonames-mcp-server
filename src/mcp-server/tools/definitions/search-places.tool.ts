@@ -19,6 +19,7 @@ import {
   geonamesUsernameInput,
   isBlank,
   lowerCased,
+  nameLanguageInput,
   offsetInput,
   USERNAME_ALIASES,
   unknownCountryCodes,
@@ -26,7 +27,7 @@ import {
 } from '@/mcp-server/tools/shared-inputs.js';
 import { getFeatureCode } from '@/services/geonames/feature-codes.js';
 import { getGeoNamesService } from '@/services/geonames/geonames-service.js';
-import type { SearchMatch, Toponym } from '@/services/geonames/types.js';
+import type { SearchMatch, SearchPlace } from '@/services/geonames/types.js';
 import { inlineText, renderNotice, tableCell } from '@/utils/inline-text.js';
 
 const MATCHES = ['name_required', 'any_field', 'exact_name', 'name_prefix'] as const;
@@ -38,8 +39,36 @@ const MAX_OFFSET = 5000;
 const MAX_LIMIT = 100;
 
 /** The search row as this tool returns it: the gazetteer fields minus nearby and country-id extras. */
-const toPlace = ({ countryGeonameId: _countryId, distanceInKm: _distance, ...place }: Toponym) =>
-  place;
+const toPlace = ({
+  countryGeonameId: _countryId,
+  distanceInKm: _distance,
+  ...place
+}: SearchPlace) => place;
+
+const formatAdminLevel = (
+  level: {
+    code?: string | undefined;
+    geonameId?: number | undefined;
+    level: number;
+    name?: string | undefined;
+  },
+  iso3166_2: string | undefined,
+): string => {
+  const meta = [
+    level.code !== undefined && `code ${tableCell(level.code)}`,
+    level.geonameId !== undefined && `geonameId ${level.geonameId}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return [
+    `ADM${level.level}:`,
+    level.name !== undefined && tableCell(level.name),
+    meta && `(${meta})`,
+    level.level === 1 && iso3166_2 !== undefined && `ISO ${tableCell(iso3166_2)}`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+};
 
 const orNotAvailable = (value: string | undefined): string =>
   value === undefined ? 'Not available' : tableCell(value);
@@ -131,13 +160,13 @@ export const searchPlacesTool = tool('geonames_search_places', {
       'First-level admin division (state, province, region) to search inside, by its GeoNames admin code: TX is Texas in US. Take it from geonames_get_place or geonames_reverse_geocode (adminLevels[].code at level 1), or from adminCode1 on rows of geonames_search_places, geonames_get_hierarchy, and geonames_get_children. GeoNames codes are neither ISO 3166-2 nor postal admin codes: Bavaria is 02, not BY. Needs exactly one country in countries. 1 to 20 letters or digits, zero padding kept (02, not 2). Case-insensitive.',
     ),
     adminCode2: adminCodeInput(
-      'Second-level admin division (a US county, a French département) to search inside, by its GeoNames admin code: 033 is King County in WA. Take it from geonames_get_place or geonames_reverse_geocode (adminLevels[].code at level 2). Needs adminCode1 and exactly one country in countries. 1 to 20 letters or digits, zero padding kept (033, not 33). Case-insensitive.',
+      'Second-level admin division (a US county, a French département) to search inside, by its GeoNames admin code: 033 is King County in WA. Take it from geonames_search_places, geonames_get_place, or geonames_reverse_geocode (adminLevels[].code at level 2). Needs adminCode1 and exactly one country in countries. 1 to 20 letters or digits, zero padding kept (033, not 33). Case-insensitive.',
     ),
     adminCode3: adminCodeInput(
-      'Third-level admin division to search inside, by its GeoNames admin code: 09162 is Munich in DE. Take it from geonames_get_place or geonames_reverse_geocode (adminLevels[].code at level 3). Needs adminCode1 and exactly one country in countries. 1 to 20 letters or digits, zero padding kept. Case-insensitive.',
+      'Third-level admin division to search inside, by its GeoNames admin code: 09162 is Munich in DE. Take it from geonames_search_places, geonames_get_place, or geonames_reverse_geocode (adminLevels[].code at level 3). Needs adminCode1 and exactly one country in countries. 1 to 20 letters or digits, zero padding kept. Case-insensitive.',
     ),
     adminCode4: adminCodeInput(
-      'Fourth-level admin division to search inside, by its GeoNames admin code: 92012 is Boulogne-Billancourt in FR. Take it from geonames_get_place or geonames_reverse_geocode (adminLevels[].code at level 4). Needs adminCode1 and exactly one country in countries. 1 to 20 letters or digits, zero padding kept. Case-insensitive.',
+      'Fourth-level admin division to search inside, by its GeoNames admin code: 92012 is Boulogne-Billancourt in FR. Take it from geonames_search_places, geonames_get_place, or geonames_reverse_geocode (adminLevels[].code at level 4). Needs adminCode1 and exactly one country in countries. 1 to 20 letters or digits, zero padding kept. Case-insensitive.',
     ),
     featureClasses: featureClassesInput,
     featureCodes: featureCodesInput,
@@ -169,8 +198,13 @@ export const searchPlacesTool = tool('geonames_search_places', {
     ).describe(
       'Keep only places inside this box. A box with west above east crosses the 180° meridian, as GeoNames reads it: west 170 and east -170 cover the 20° of longitude around it. Boxes from geonames_get_countries and geonames_get_place pass as they stand.',
     ),
-    orderBy: blankAsUnset(lowerCased(z.enum(['relevance', 'population']).optional())).describe(
-      "Result order: relevance or population, largest first. Omit it for GeoNames' own order, which matches relevance except with match name_prefix.",
+    orderBy: blankAsUnset(
+      lowerCased(z.enum(['relevance', 'population', 'elevation']).optional()),
+    ).describe(
+      "Result order: relevance, population (largest first), or elevation (highest recorded elevation first; GeoNames sorts by recorded elevation, not SRTM3 DEM, so features without a recorded elevation are not ranked by DEM height, and elevation cannot be combined with match name_prefix). Omit it for GeoNames' own order, which matches relevance except with match name_prefix.",
+    ),
+    nameLanguage: nameLanguageInput.describe(
+      "Language for returned display names (name, countryName, adminName1, and adminLevels[].name): a 2- or 3-letter ISO 639 code (fr, de, ja, zh, ar, yue) or local (each place's local-language name). Returns the localized form where GeoNames has one and falls back to the default name otherwise; toponymName always stays GeoNames' default name. Omit for GeoNames' default English names.",
     ),
     limit: clampedLimitInput(MAX_LIMIT, 10),
     offset: offsetInput(MAX_OFFSET),
@@ -228,10 +262,38 @@ export const searchPlacesTool = tool('geonames_search_places', {
               .describe(
                 'ISO 3166-2 code of the first-order admin division, subdivision part only: MO, not US-MO.',
               ),
+            adminLevels: z
+              .array(
+                z
+                  .object({
+                    level: z.number().describe('Admin level, 1 (state, province) through 5.'),
+                    code: z
+                      .string()
+                      .optional()
+                      .describe(
+                        "The division's GeoNames admin code. At levels 1 to 4, pass it as written to geonames_search_places as that level's adminCode (adminCode1 to adminCode4), with the level 1 code as adminCode1 and countryCode in countries, to search inside the division; level 5 has no search filter.",
+                      ),
+                    name: z.string().optional().describe("The division's name."),
+                    geonameId: z
+                      .number()
+                      .optional()
+                      .describe("The division's geonameId, where GeoNames gives one."),
+                  })
+                  .describe('One admin division containing the place.'),
+              )
+              .describe('Admin divisions containing the place, first level first.'),
             population: z
               .number()
               .optional()
               .describe('Population. Absent when GeoNames records none.'),
+            elevationInMeters: z
+              .number()
+              .optional()
+              .describe('Recorded elevation in metres. Often absent.'),
+            demElevationInMeters: z
+              .number()
+              .optional()
+              .describe('Elevation from the SRTM3 digital elevation model, in metres.'),
           })
           .describe('One matching place.'),
       )
@@ -300,7 +362,7 @@ export const searchPlacesTool = tool('geonames_search_places', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'An admin code is set without exactly one country in countries, or adminCode2 to adminCode4 without adminCode1: codes repeat across countries, and lower-level codes across first-level divisions.',
       recovery:
-        'Call geonames_search_places again with exactly one country in countries and, beside adminCode2 to adminCode4, the adminCode1 they belong to; geonames_get_place lists the codes of every level in adminLevels.',
+        'Call geonames_search_places again with exactly one country in countries and, beside adminCode2 to adminCode4, the adminCode1 they belong to; geonames_search_places, geonames_get_place, and geonames_reverse_geocode list the codes of every level in adminLevels.',
       severity: 'notice',
     },
     {
@@ -316,6 +378,14 @@ export const searchPlacesTool = tool('geonames_search_places', {
       when: 'boundingBox has south greater than or equal to north, or west and east on the same meridian (equal, or west 180 with east -180), which could mean a box of no width or one around the globe.',
       recovery:
         'Call geonames_search_places again with south below north and west and east on different meridians: west -180 and east 180 cover every longitude, and west above east crosses the 180° meridian.',
+      severity: 'notice',
+    },
+    {
+      reason: 'elevation_order_unsupported',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'orderBy elevation was combined with match name_prefix: GeoNames ignores orderby=elevation under name_startsWith.',
+      recovery:
+        'Call geonames_search_places again with match name_required, any_field, or exact_name for elevation order, or drop orderBy or use population with match name_prefix.',
       severity: 'notice',
     },
     {
@@ -365,7 +435,16 @@ export const searchPlacesTool = tool('geonames_search_places', {
   ],
 
   async handler(input, ctx) {
-    const { query, countries, featureClasses, featureCodes, cities, boundingBox, orderBy } = input;
+    const {
+      query,
+      countries,
+      featureClasses,
+      featureCodes,
+      cities,
+      boundingBox,
+      orderBy,
+      nameLanguage,
+    } = input;
     const { adminCode1, adminCode2, adminCode3, adminCode4 } = input;
     const match: SearchMatch | undefined =
       query === undefined ? undefined : (input.match ?? 'name_required');
@@ -384,6 +463,7 @@ export const searchPlacesTool = tool('geonames_search_places', {
       boundingBox &&
         `boundingBox north ${boundingBox.north} south ${boundingBox.south} east ${boundingBox.east} west ${boundingBox.west}`,
       orderBy && `orderBy ${orderBy}`,
+      nameLanguage && `nameLanguage ${nameLanguage}`,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -455,6 +535,12 @@ export const searchPlacesTool = tool('geonames_search_places', {
         `boundingBox needs south below north, and west and east on different meridians; got north ${boundingBox.north}, south ${boundingBox.south}, east ${boundingBox.east}, west ${boundingBox.west}.`,
       );
     }
+    if (orderBy === 'elevation' && match === 'name_prefix') {
+      throw ctx.fail(
+        'elevation_order_unsupported',
+        'orderBy elevation cannot be combined with match name_prefix because GeoNames ignores elevation ordering under name_startsWith.',
+      );
+    }
 
     const service = getGeoNamesService();
     const { places, totalCount } = await service.search(
@@ -473,6 +559,7 @@ export const searchPlacesTool = tool('geonames_search_places', {
         cities,
         boundingBox,
         orderBy,
+        nameLanguage,
       },
       service.resolveAccount(input.geonamesUsername),
       ctx,
@@ -531,7 +618,7 @@ export const searchPlacesTool = tool('geonames_search_places', {
               countries &&
                 `Only ${countries.join(', ')} were searched; check the codes with geonames_get_countries, or drop countries to search worldwide.`,
               adminCodes.length > 0 &&
-                `Only places with ${adminCodes.join(', ')} were searched; admin codes match exactly, zero padding included: copy them from adminLevels of geonames_get_place, or drop the deepest to widen the search.`,
+                `Only places with ${adminCodes.join(', ')} were searched; admin codes match exactly, zero padding included: copy them from adminLevels of geonames_search_places or geonames_get_place, or drop the deepest to widen the search.`,
               boundingBox &&
                 'Only places inside the bounding box were searched; widen or drop boundingBox.',
               cities && `${cities} excludes smaller populated places; drop cities to include them.`,
@@ -551,8 +638,8 @@ export const searchPlacesTool = tool('geonames_search_places', {
       lines.push('No places on this page.');
     } else {
       lines.push(
-        '| geonameId | Name | Feature | Country | First-level division | Population | Lat, Lng |',
-        '|:---|:---|:---|:---|:---|:---|:---|',
+        '| geonameId | Name | Feature | Country | Admin divisions | Population | Elevation | Lat, Lng |',
+        '|:---|:---|:---|:---|:---|:---|:---|:---|',
       );
       for (const place of result.places) {
         const name =
@@ -574,18 +661,35 @@ export const searchPlacesTool = tool('geonames_search_places', {
           place.countryCode === undefined
             ? orNotAvailable(place.countryName)
             : `${place.countryName ? `${tableCell(place.countryName)} ` : ''}(${tableCell(place.countryCode)})`;
-        const admin1 =
-          place.adminName1 === undefined &&
-          place.adminCode1 === undefined &&
-          place.iso3166_2 === undefined
-            ? 'Not available'
-            : [
-                place.adminName1 && tableCell(place.adminName1),
-                place.adminCode1 && `(code ${tableCell(place.adminCode1)})`,
-                place.iso3166_2 && `ISO ${tableCell(place.iso3166_2)}`,
-              ]
-                .filter(Boolean)
-                .join(' ');
+        const level1 = place.adminLevels.find((entry) => entry.level === 1);
+        const extraAdmin1 = [
+          place.adminName1 !== undefined &&
+            place.adminName1 !== level1?.name &&
+            tableCell(place.adminName1),
+          place.adminCode1 !== undefined &&
+            place.adminCode1 !== level1?.code &&
+            `(code ${tableCell(place.adminCode1)})`,
+          level1 === undefined &&
+            place.iso3166_2 !== undefined &&
+            `ISO ${tableCell(place.iso3166_2)}`,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const adminDivisions =
+          [
+            ...place.adminLevels.map((entry) => formatAdminLevel(entry, place.iso3166_2)),
+            extraAdmin1,
+          ]
+            .filter(Boolean)
+            .join('; ') || 'Not available';
+        const elevation =
+          [
+            place.elevationInMeters !== undefined && `${place.elevationInMeters} m recorded`,
+            place.demElevationInMeters !== undefined &&
+              `${place.demElevationInMeters} m DEM (SRTM3)`,
+          ]
+            .filter(Boolean)
+            .join(' · ') || 'Not available';
         const coordinates =
           place.lat === undefined || place.lng === undefined
             ? 'Not available'
@@ -596,10 +700,11 @@ export const searchPlacesTool = tool('geonames_search_places', {
             name,
             feature,
             country,
-            admin1,
+            adminDivisions,
             place.population === undefined
               ? 'Not available'
               : place.population.toLocaleString('en-US'),
+            elevation,
             coordinates,
           ].join(' | ')} |`,
         );

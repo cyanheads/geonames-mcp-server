@@ -22,7 +22,9 @@ import {
   BASE_URL,
   brokenStreamResponse,
   CALLER_USERNAME,
+  CHILDREN_CANARIES_TOURISM_BG_BODY,
   CHILDREN_ENGLAND_BODY,
+  CHILDREN_JAPAN_JA_BODY,
   CHILDREN_OVERFLOW_BODY,
   EMPTY_GEONAMES_BODY,
   jsonResponse,
@@ -378,6 +380,150 @@ describe('the upstream request', () => {
     await run({ geonameId: US });
     const result = page(await run({ geonameId: US, geonamesUsername: CALLER_USERNAME }));
     expect(result.children).toHaveLength(6);
+    expect(fetchFake).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('nameLanguage', () => {
+  it('sends lang when set, localizes name and adminName1, keeps toponymName default, and matches nameContains on either', async () => {
+    const fetchFake = serve(CHILDREN_JAPAN_JA_BODY);
+    const allJa = page(await run({ geonameId: '1861060', nameLanguage: 'JA' }));
+    expect(sent(fetchFake)).toEqual([
+      ['geonameId', '1861060'],
+      ['maxRows', '1000'],
+      ['lang', 'ja'],
+    ]);
+    expect(allJa.children[0]).toMatchObject({
+      geonameId: 2112518,
+      name: '岩手県',
+      toponymName: 'Iwate',
+      adminName1: '岩手県',
+    });
+
+    // Cached under normalized 'ja', and nameContains matches either localized name or default toponymName
+    const byJapanese = page(
+      await run({ geonameId: '1861060', nameLanguage: 'ja', nameContains: '長崎' }),
+    );
+    expect(byJapanese.children.map((c) => c.geonameId)).toEqual([1856156]);
+    const byToponym = page(
+      await run({ geonameId: '1861060', nameLanguage: 'ja', nameContains: 'iwate' }),
+    );
+    expect(byToponym.children.map((c) => c.geonameId)).toEqual([2112518]);
+    expect(fetchFake).toHaveBeenCalledTimes(1);
+  });
+
+  it('trims fcodeName trailing space under lang=bg', async () => {
+    const fetchFake = installService({
+      childrenJSON: (url) =>
+        url.searchParams.get('hierarchy') === 'tourism'
+          ? jsonResponse(CHILDREN_CANARIES_TOURISM_BG_BODY)
+          : jsonResponse(CHILDREN_CANARIES_PROVINCES_BODY),
+    });
+    const result = page(
+      await run({ geonameId: CANARIES, hierarchy: 'tourism', nameLanguage: 'bg' }),
+    );
+    expect(result.children[0]?.featureName).toBe('остров');
+    expect(result.children[1]).toMatchObject({
+      name: 'Гомера',
+      toponymName: 'La Gomera',
+      featureName: 'остров',
+    });
+    expect(result.sameAsAdministrative).toBe(false);
+    expect(fetchFake).toHaveBeenCalledTimes(2);
+  });
+
+  it('omits lang on the secondary administrative comparison fetch and reuses one cached administrative list across languages', async () => {
+    const fetchFake = installService({
+      childrenJSON: (url) => {
+        const hierarchy = url.searchParams.get('hierarchy');
+        if (hierarchy === 'tourism') return jsonResponse(CHILDREN_CANARIES_TOURISM_BODY);
+        return jsonResponse(CHILDREN_CANARIES_PROVINCES_BODY);
+      },
+    });
+    const ja = page(await run({ geonameId: CANARIES, hierarchy: 'tourism', nameLanguage: 'ja' }));
+    const fr = page(await run({ geonameId: CANARIES, hierarchy: 'tourism', nameLanguage: 'fr' }));
+    const local = page(
+      await run({
+        geonameId: CANARIES,
+        hierarchy: 'tourism',
+        nameLanguage: 'local',
+        nameContains: 'tenerife',
+      }),
+    );
+    expect(ja.sameAsAdministrative).toBe(false);
+    expect(fr.sameAsAdministrative).toBe(false);
+    expect(local.sameAsAdministrative).toBe(false);
+    expect(local.children).toHaveLength(1);
+
+    // Exactly 4 upstream calls: tourism(ja), administrative(no lang), tourism(fr), tourism(local)
+    const calls = requestedUrls(fetchFake).map((url) => paramsOf(url));
+    expect(calls).toEqual([
+      [
+        ['geonameId', CANARIES],
+        ['maxRows', '1000'],
+        ['hierarchy', 'tourism'],
+        ['lang', 'ja'],
+      ],
+      [
+        ['geonameId', CANARIES],
+        ['maxRows', '1000'],
+      ],
+      [
+        ['geonameId', CANARIES],
+        ['maxRows', '1000'],
+        ['hierarchy', 'tourism'],
+        ['lang', 'fr'],
+      ],
+      [
+        ['geonameId', CANARIES],
+        ['maxRows', '1000'],
+        ['hierarchy', 'tourism'],
+        ['lang', 'local'],
+      ],
+    ]);
+  });
+
+  it('reuses the unlocalized administrative cache across languages for dependency matching administrative', async () => {
+    const fetchFake = installService({
+      childrenJSON: () => jsonResponse(CHILDREN_US_STATES_BODY),
+    });
+    const ja = page(await run({ geonameId: US, hierarchy: 'dependency', nameLanguage: 'ja' }));
+    const fr = page(await run({ geonameId: US, hierarchy: 'dependency', nameLanguage: 'fr' }));
+    expect(ja.sameAsAdministrative).toBe(true);
+    expect(fr.sameAsAdministrative).toBe(true);
+    const calls = requestedUrls(fetchFake).map((url) => paramsOf(url));
+    expect(calls).toEqual([
+      [
+        ['geonameId', US],
+        ['maxRows', '1000'],
+        ['hierarchy', 'dependency'],
+        ['lang', 'ja'],
+      ],
+      [
+        ['geonameId', US],
+        ['maxRows', '1000'],
+      ],
+      [
+        ['geonameId', US],
+        ['maxRows', '1000'],
+        ['hierarchy', 'dependency'],
+        ['lang', 'fr'],
+      ],
+    ]);
+  });
+
+  it('reads blank nameLanguage as unset and rejects invalid values before any request', async () => {
+    const fetchFake = serve();
+    await run({ geonameId: US, nameLanguage: '   ' });
+    expect(sent(fetchFake)).toEqual([
+      ['geonameId', US],
+      ['maxRows', '1000'],
+    ]);
+    for (const bad of ['zh-CN', 'pt-BR', '123', 'abcd', 'fr;x']) {
+      expect(errorOf(await run({ geonameId: US, nameLanguage: bad })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+    }
     expect(fetchFake).toHaveBeenCalledTimes(1);
   });
 });

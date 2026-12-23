@@ -132,6 +132,8 @@ type QueryParams = ReadonlyArray<readonly [string, string]>;
 interface CallSpec<T> {
   /** Predicate for storing a success; misses such as `found: false` are not cached. */
   cacheable?: (value: T) => boolean;
+  /** Retained byte charge for the cache; defaults to wire body bytes. */
+  cacheBytes?: (value: T, wireBytes: number) => number;
   /** Ladder budget; defaults to 20 s. */
   deadlineMs?: number | undefined;
   endpoint: string;
@@ -274,13 +276,19 @@ export class GeoNamesService {
       );
     }
     if (params.orderBy) query.push(['orderby', params.orderBy]);
-    query.push(['maxRows', String(params.limit)], ['startRow', String(params.offset)]);
+    if (params.nameLanguage) query.push(['lang', params.nameLanguage]);
+    query.push(
+      ['style', 'FULL'],
+      ['maxRows', String(params.limit)],
+      ['startRow', String(params.offset)],
+    );
     return this.#call(
       {
         endpoint: 'searchJSON',
         params: query,
         ttlMs: HOUR_MS,
         parse: (payload) => bodyOr(payload, { places: [], totalCount: 0 }, parseSearch),
+        cacheBytes: (result) => Buffer.byteLength(JSON.stringify(result), 'utf8'),
       },
       account,
       ctx,
@@ -314,12 +322,15 @@ export class GeoNamesService {
     geonameId: string,
     account: GeoNamesAccount,
     ctx: Context,
+    options: { nameLanguage?: string | undefined } = {},
   ): Promise<Toponym[] | undefined> {
     const id = Number(geonameId);
+    const params: [string, string][] = [['geonameId', geonameId]];
+    if (options.nameLanguage) params.push(['lang', options.nameLanguage]);
     return this.#call<Toponym[] | undefined>(
       {
         endpoint: 'hierarchyJSON',
-        params: [['geonameId', geonameId]],
+        params,
         ttlMs: DAY_MS,
         parse: (payload) => {
           const chain = bodyOr(payload, [], (body) => parseToponyms(body, 'hierarchyJSON'));
@@ -342,12 +353,14 @@ export class GeoNamesService {
     hierarchy: ChildHierarchy,
     account: GeoNamesAccount,
     ctx: Context,
+    options: { nameLanguage?: string | undefined } = {},
   ): Promise<ChildrenResult | undefined> {
     const params: [string, string][] = [
       ['geonameId', geonameId],
       ['maxRows', '1000'],
     ];
     if (hierarchy !== 'administrative') params.push(['hierarchy', hierarchy]);
+    if (options.nameLanguage) params.push(['lang', options.nameLanguage]);
     return this.#call<ChildrenResult | undefined>(
       {
         endpoint: 'childrenJSON',
@@ -594,7 +607,8 @@ export class GeoNamesService {
     return this.#singleFlight(`${account.key} ${cacheKey}`, ctx.signal, async (signal) => {
       const { value, bytes } = await this.#fetchWithRetry(spec, account, ctx, signal);
       if (spec.ttlMs > 0 && (spec.cacheable?.(value) ?? true)) {
-        this.#cache.set(cacheKey, value, bytes, spec.ttlMs);
+        const entryBytes = spec.cacheBytes ? spec.cacheBytes(value, bytes) : bytes;
+        this.#cache.set(cacheKey, value, entryBytes, spec.ttlMs);
       }
       return value;
     });

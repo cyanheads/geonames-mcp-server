@@ -19,13 +19,24 @@ import {
   parseToponyms,
 } from '@/services/geonames/response-parsers.js';
 import {
+  CHILDREN_CANARIES_TOURISM_BG_BODY,
   COUNTRY_INFO_BODY,
   COUNTRY_KOSOVO_ROW,
   COUNTRY_MERIDIAN_BODY,
   GET_MONACO_COUNTRY_BODY,
   GET_MONTE_CARLO_BODY,
   GET_SEATTLE_BODY,
+  SEARCH_BADWATER_FULL_BODY,
   SEARCH_BODY,
+  SEARCH_DEAD_SEA_FULL_BODY,
+  SEARCH_DEEP_ADMIN_FULL_BODY,
+  SEARCH_ELEV_US_MT_FULL_BODY,
+  SEARCH_KYOTO_BG_BODY,
+  SEARCH_KYOTO_JA_FULL_BODY,
+  SEARCH_MONACO_FULL_BODY,
+  SEARCH_RAINIER_FULL_BODY,
+  SEARCH_SPRINGFIELD_VA_FULL_BODY,
+  SEARCH_ZERO_ADMIN_FULL_BODY,
   SEATTLE_ROW,
   SUBDIVISION_PARIS_BODY,
   TIMEZONE_ACCRA_BODY,
@@ -151,7 +162,7 @@ describe('parseSearch rows', () => {
       countryId: '0',
       fcodeName: '',
     });
-    expect(row).toEqual({ geonameId: 1, name: 'n', toponymName: 'n' });
+    expect(row).toEqual({ geonameId: 1, name: 'n', toponymName: 'n', adminLevels: [] });
   });
 
   it.each([
@@ -163,6 +174,7 @@ describe('parseSearch rows', () => {
       name: 'n',
       toponymName: 'n',
       adminCode1: '00',
+      adminLevels: [{ level: 1, code: '00', geonameId: 3319178 }],
     });
   });
 
@@ -205,12 +217,130 @@ describe('parseSearch rows', () => {
     ).toBe('upstream_unexpected_shape');
   });
 
-  it('ignores unknown row fields', () => {
-    expect(one({ somethingNew: { nested: true } })).toEqual({
+  it('ignores unknown row fields and discards unused style=FULL fields', () => {
+    expect(
+      one({
+        somethingNew: { nested: true },
+        alternateNames: [{ name: 'Alt', lang: 'en' }],
+        bbox: { north: 1, south: 0, east: 1, west: 0 },
+        timezone: { timeZoneId: 'UTC', gmtOffset: 0, dstOffset: 0 },
+        asciiName: 'n',
+        continentCode: 'NA',
+        astergdem: 100,
+        score: 99.5,
+      }),
+    ).toEqual({
       geonameId: 1,
       name: 'n',
       toponymName: 'n',
+      adminLevels: [],
     });
+  });
+
+  it('parses recorded elevation and SRTM3 DEM, preserving 0 and negatives and dropping no-data sentinels', () => {
+    const [rainier] = parseSearch(SEARCH_RAINIER_FULL_BODY).places;
+    expect(rainier).toMatchObject({ elevationInMeters: 4392, demElevationInMeters: 4371 });
+
+    const [denali] = parseSearch(SEARCH_ELEV_US_MT_FULL_BODY).places;
+    expect(denali?.elevationInMeters).toBe(6194);
+    expect(denali).not.toHaveProperty('demElevationInMeters');
+
+    const [badwater] = parseSearch(SEARCH_BADWATER_FULL_BODY).places;
+    expect(badwater).toMatchObject({ elevationInMeters: -81, demElevationInMeters: -70 });
+
+    const [deadSea] = parseSearch(SEARCH_DEAD_SEA_FULL_BODY).places;
+    expect(deadSea).not.toHaveProperty('elevationInMeters');
+    expect(deadSea?.demElevationInMeters).toBe(-415);
+
+    expect(one({ elevation: 0, srtm3: 0 })).toMatchObject({
+      elevationInMeters: 0,
+      demElevationInMeters: 0,
+    });
+    expect(one({ elevation: '', srtm3: -9999 })).not.toHaveProperty('elevationInMeters');
+    expect(one({ srtm3: -9999 })).not.toHaveProperty('demElevationInMeters');
+    expect(one({ srtm3: -32768 })).not.toHaveProperty('demElevationInMeters');
+  });
+
+  it('parses 0 through 5 admin levels from live style=FULL payloads and keeps adminCode1/adminName1/iso3166_2', () => {
+    const [pacific, africa] = parseSearch(SEARCH_ZERO_ADMIN_FULL_BODY).places;
+    expect(pacific?.adminLevels).toEqual([]);
+    expect(pacific).not.toHaveProperty('demElevationInMeters');
+    expect(africa?.adminLevels).toEqual([]);
+    expect(africa?.demElevationInMeters).toBe(592);
+
+    const [springfieldVa] = parseSearch(SEARCH_SPRINGFIELD_VA_FULL_BODY).places;
+    expect(springfieldVa).toMatchObject({
+      adminCode1: 'VA',
+      adminName1: 'Virginia',
+      iso3166_2: 'VA',
+      adminLevels: [
+        { level: 1, code: 'VA', name: 'Virginia', geonameId: 6254928 },
+        { level: 2, code: '059', name: 'Fairfax', geonameId: 4758041 },
+      ],
+    });
+
+    const [springfieldIl, boulogne, paris04] = parseSearch(SEARCH_DEEP_ADMIN_FULL_BODY).places;
+    expect(springfieldIl?.adminLevels).toEqual([
+      { level: 1, code: 'IL', name: 'Illinois', geonameId: 4896861 },
+      { level: 2, code: '167', name: 'Sangamon', geonameId: 4249472 },
+      { level: 3, code: '11046', name: 'Capital Township', geonameId: 4235184 },
+    ]);
+    expect(boulogne?.adminLevels).toEqual([
+      { level: 1, code: '11', name: 'Île-de-France', geonameId: 3012874 },
+      { level: 2, code: '92', name: 'Hauts-de-Seine', geonameId: 3013657 },
+      { level: 3, code: '923', name: 'Arrondissement of Boulogne-Billancourt', geonameId: 6457370 },
+      { level: 4, code: '92012', name: 'Boulogne-Billancourt', geonameId: 6451962 },
+    ]);
+    expect(paris04?.adminLevels).toEqual([
+      { level: 1, code: '11', name: 'Île-de-France', geonameId: 3012874 },
+      { level: 2, code: '75', name: 'Paris Department', geonameId: 2968815 },
+      { level: 3, code: '751', name: 'Paris', geonameId: 2988506 },
+      { level: 4, code: '75056', name: 'Paris', geonameId: 6455259 },
+      { level: 5, code: '75104', name: 'Paris 04', geonameId: 6618610 },
+    ]);
+  });
+
+  it('applies the isCountry guard on searchJSON rows: Monaco country drops ADM1 while non-country rows keep it', () => {
+    const [capital, country, monteCarlo, adm1] = parseSearch(SEARCH_MONACO_FULL_BODY).places;
+    expect(country).toMatchObject({ geonameId: 2993457, countryGeonameId: 2993457 });
+    expect(country?.adminLevels).toEqual([]);
+    expect(country).not.toHaveProperty('adminCode1');
+    expect(country).not.toHaveProperty('adminName1');
+
+    for (const row of [capital, monteCarlo, adm1]) {
+      expect(row?.adminCode1).toBe('00');
+      expect(row?.adminLevels).toEqual([{ level: 1, code: '00', geonameId: 3319178 }]);
+    }
+    expect(capital).not.toHaveProperty('demElevationInMeters');
+    expect(country?.demElevationInMeters).toBe(43);
+  });
+
+  it('preserves localized adminLevels[].name under lang=ja and trims trailing whitespace on fcodeName', () => {
+    const [kyotoJa] = parseSearch(SEARCH_KYOTO_JA_FULL_BODY).places;
+    expect(kyotoJa).toMatchObject({
+      name: '京都市',
+      toponymName: 'Kyoto',
+      countryName: '日本',
+      adminName1: '京都府',
+      adminLevels: [
+        { level: 1, code: '22', name: '京都府', geonameId: 1857907 },
+        { level: 2, code: '1857906', name: '京都市', geonameId: 1857906 },
+        { level: 3, code: '26102', name: '上京区', geonameId: 1860508 },
+      ],
+    });
+
+    const [kyotoBg] = parseSearch(SEARCH_KYOTO_BG_BODY).places;
+    expect(kyotoBg?.featureName).toBe('център на първостепенна административна единица');
+
+    const [tenerifeBg] = parseChildren(CHILDREN_CANARIES_TOURISM_BG_BODY).children;
+    expect(tenerifeBg?.featureName).toBe('остров');
+    expect(tenerifeBg).not.toHaveProperty('adminLevels');
+    expect(tenerifeBg).not.toHaveProperty('elevationInMeters');
+    expect(tenerifeBg).not.toHaveProperty('demElevationInMeters');
+
+    const [toponymBg] = parseToponyms(SEARCH_KYOTO_BG_BODY, 'hierarchyJSON');
+    expect(toponymBg?.featureName).toBe('център на първостепенна административна единица');
+    expect(toponymBg).not.toHaveProperty('adminLevels');
   });
 
   it('uses the row count when totalResultsCount is absent, and the upstream count when present', () => {

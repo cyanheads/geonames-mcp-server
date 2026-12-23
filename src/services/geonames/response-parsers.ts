@@ -25,6 +25,7 @@ import {
   type PlaceTimezone,
   type PostalCode,
   type PostalCountry,
+  type SearchPlace,
   type SearchResult,
   type Subdivision,
   type TimezoneInfo,
@@ -137,6 +138,15 @@ const ToponymRowSchema = z.looseObject({
 
 type ToponymRow = z.infer<typeof ToponymRowSchema>;
 
+/** GeoNames' `srtm3` / `astergdem` no-data values. */
+const DEM_NO_DATA = new Set([-32768, -9999]);
+
+/** SRTM3 DEM elevation in metres, dropping GeoNames' `-32768` and `-9999` no-data sentinels. */
+function demElevation(value: unknown): number | undefined {
+  const parsed = toNumber(value);
+  return parsed !== undefined && !DEM_NO_DATA.has(parsed) ? parsed : undefined;
+}
+
 function toToponym(row: ToponymRow): Toponym {
   const isoCodes = isRecord(row.adminCodes1) ? row.adminCodes1 : {};
   return prune<Toponym>({
@@ -147,7 +157,7 @@ function toToponym(row: ToponymRow): Toponym {
     featureClass: text(row.fcl),
     featureClassName: text(row.fclName)?.trim(),
     featureCode: text(row.fcode),
-    featureName: text(row.fcodeName),
+    featureName: text(row.fcodeName)?.trim(),
     countryCode: text(row.countryCode),
     countryName: text(row.countryName),
     countryGeonameId: positive(row.countryId),
@@ -159,6 +169,23 @@ function toToponym(row: ToponymRow): Toponym {
   });
 }
 
+function toSearchPlace(row: ToponymRow): SearchPlace {
+  const base = toToponym(row);
+  /**
+   * A record whose `countryId` is its own id is the country, and every division lies
+   * below it, though GeoNames sends Monaco's with its one division as ADM1 under `style=FULL`.
+   */
+  const isCountry = base.countryGeonameId === base.geonameId;
+  return prune<SearchPlace>({
+    ...base,
+    adminCode1: isCountry ? undefined : base.adminCode1,
+    adminName1: isCountry ? undefined : base.adminName1,
+    adminLevels: isCountry ? [] : placeAdminLevels(row),
+    elevationInMeters: toNumber(row.elevation),
+    demElevationInMeters: demElevation(row.srtm3),
+  });
+}
+
 const ToponymListSchema = z.looseObject({ geonames: z.array(ToponymRowSchema) });
 
 const CountedToponymListSchema = z.looseObject({
@@ -166,7 +193,7 @@ const CountedToponymListSchema = z.looseObject({
   totalResultsCount: z.number().int().nonnegative().optional(),
 });
 
-/** `searchJSON`. */
+/** `searchJSON` (`style=FULL`). */
 export function parseSearch(body: Body): SearchResult {
   const { geonames, totalResultsCount } = validate(
     body,
@@ -174,7 +201,7 @@ export function parseSearch(body: Body): SearchResult {
     CountedToponymListSchema,
     'searchJSON',
   );
-  return { places: geonames.map(toToponym), totalCount: totalResultsCount ?? geonames.length };
+  return { places: geonames.map(toSearchPlace), totalCount: totalResultsCount ?? geonames.length };
 }
 
 /** `hierarchyJSON`, `findNearbyPlaceNameJSON`, `findNearbyJSON`: a bare row list. */
@@ -208,9 +235,6 @@ const IDENTIFIER_LANGS: ReadonlySet<string> = new Set(IDENTIFIER_TYPES);
 
 const isIdentifierLang = (lang: string | undefined): lang is ExternalIdentifier['type'] =>
   lang !== undefined && IDENTIFIER_LANGS.has(lang);
-
-/** GeoNames' `srtm3` / `astergdem` no-data values. */
-const DEM_NO_DATA = new Set([-32768, -9999]);
 
 /** The `YYYY-MM-DD` a GeoNames local timestamp (`YYYY-MM-DD HH:mm`) opens with. */
 const localDate = (value: string | undefined): string | undefined =>
@@ -307,7 +331,6 @@ export function parsePlace(body: Body): PlaceRecord {
     }
   }
   const base = toToponym(row);
-  const dem = toNumber(row.srtm3);
   /**
    * A record whose `countryId` is its own id is the country, and every division lies
    * below it, though GeoNames sends Monaco's with its one division as ADM1.
@@ -332,7 +355,7 @@ export function parsePlace(body: Body): PlaceRecord {
     adminLevels: isCountry ? [] : placeAdminLevels(row),
     population: base.population,
     elevationInMeters: toNumber(row.elevation),
-    demElevationInMeters: dem !== undefined && !DEM_NO_DATA.has(dem) ? dem : undefined,
+    demElevationInMeters: demElevation(row.srtm3),
     timezone: placeTimezone(row.timezone),
     boundingBox: isRecord(row.bbox) ? boundingBox(row.bbox) : undefined,
     wikipediaUrl: text(row.wikipediaURL),

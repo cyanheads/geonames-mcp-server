@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { searchPlacesTool } from '@/mcp-server/tools/definitions/search-places.tool.js';
 import { getFeatureCode } from '@/services/geonames/feature-codes.js';
 import { getGeoNamesService } from '@/services/geonames/geonames-service.js';
+import { readLine } from '../fixtures/commonmark.js';
 import {
   type DeclaredError,
   declaredError,
@@ -26,11 +27,21 @@ import {
   EMPTY_GEONAMES_BODY,
   jsonResponse,
   PORTLAND_ROW,
+  SEARCH_BADWATER_FULL_BODY,
   SEARCH_BODY,
+  SEARCH_DEAD_SEA_FULL_BODY,
+  SEARCH_DEEP_ADMIN_FULL_BODY,
   SEARCH_DOUGLAS_GB_BODY,
+  SEARCH_ELEV_US_MT_FULL_BODY,
   SEARCH_FIJI_CROSSING_BODY,
+  SEARCH_KYOTO_BG_BODY,
+  SEARCH_KYOTO_JA_FULL_BODY,
+  SEARCH_MONACO_FULL_BODY,
+  SEARCH_RAINIER_FULL_BODY,
   SEARCH_SPARSE_BODY,
+  SEARCH_SPRINGFIELD_VA_FULL_BODY,
   SEARCH_UNDER_CAP_BODY,
+  SEARCH_ZERO_ADMIN_FULL_BODY,
   SEATTLE_ROW,
   SERVER_USERNAME,
   statusEnvelope,
@@ -49,11 +60,21 @@ import {
 
 type Input = Parameters<typeof runToolContract<typeof searchPlacesTool>>[1];
 
+interface AdminLevel {
+  code?: string;
+  geonameId?: number;
+  level: number;
+  name?: string;
+}
+
 interface Place {
   adminCode1?: string;
+  adminLevels: AdminLevel[];
   adminName1?: string;
   countryCode?: string;
   countryName?: string;
+  demElevationInMeters?: number;
+  elevationInMeters?: number;
   featureClass?: string;
   featureClassName?: string;
   featureCode?: string;
@@ -89,6 +110,7 @@ const sent = (fetchFake: ReturnType<typeof serve>, n = 0) =>
   paramsOf(requestedUrls(fetchFake)[n] as URL);
 
 const DEFAULT_PAGING: [string, string][] = [
+  ['style', 'FULL'],
   ['maxRows', '10'],
   ['startRow', '0'],
 ];
@@ -333,21 +355,23 @@ describe('input normalization', () => {
     expect(requestedUrls(fetchFake).at(-1)?.searchParams.has('cities')).toBe(false);
   });
 
-  it('sends orderby for relevance and population, and nothing when orderBy is omitted or blank', async () => {
+  it('sends orderby for relevance, population, and elevation, and nothing when orderBy is omitted or blank', async () => {
     const fetchFake = serve();
     await run({ query: 'x', orderBy: 'population' });
     await run({ query: 'y', orderBy: 'relevance' });
+    await run({ query: 'e', orderBy: 'elevation' });
     await run({ query: 'z', orderBy: '' });
     await run({ query: 'w', orderBy: '  ' });
     await run({ query: 'v' });
     expect(requestedUrls(fetchFake).map((url) => url.searchParams.get('orderby'))).toEqual([
       'population',
       'relevance',
+      'elevation',
       null,
       null,
       null,
     ]);
-    expect(errorOf(await run({ query: 'x', orderBy: 'elevation' })).code).toBe(
+    expect(errorOf(await run({ query: 'x', orderBy: 'distance' })).code).toBe(
       JsonRpcErrorCode.InvalidParams,
     );
   });
@@ -357,6 +381,71 @@ describe('input normalization', () => {
     successOf<Page>(await run({ query: 'x', orderBy }));
     expect(requestedUrls(fetchFake)[0]?.searchParams.get('orderby')).toBe('population');
   });
+
+  it.each(['Elevation', 'ELEVATION'])('reads orderBy %j in any case', async (orderBy) => {
+    const fetchFake = serve();
+    const page = successOf<Page>(await run({ query: 'x', orderBy }));
+    expect(requestedUrls(fetchFake)[0]?.searchParams.get('orderby')).toBe('elevation');
+    expect(page.effectiveQuery).toBe('name_required "x" · orderBy elevation');
+  });
+
+  it('rejects orderBy elevation combined with match name_prefix before resolving account or fetching', async () => {
+    const fetchFake = installService(
+      { searchJSON: () => jsonResponse(SEARCH_RAINIER_FULL_BODY) },
+      { server: false },
+    );
+    const result = await run({
+      query: 'Mount R',
+      match: 'name_prefix',
+      countries: ['US'],
+      adminCode1: 'WA',
+      featureCodes: ['MT'],
+      orderBy: 'elevation',
+    });
+    const error = expectDeclaredError(searchPlacesTool, result, 'elevation_order_unsupported');
+    expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+    const recovery = error.data?.recovery as { hint: string } | undefined;
+    expectInOrder(recovery?.hint, ['name_required', 'name_prefix']);
+    expect(allText(result)).toContain('reason elevation_order_unsupported');
+    expect(allText(result)).toContain('Recovery:');
+    expect(fetchFake).not.toHaveBeenCalled();
+  });
+
+  it('reports query_required ahead of elevation_order_unsupported when match name_prefix has no query', async () => {
+    const fetchFake = installService(
+      { searchJSON: () => jsonResponse(SEARCH_ELEV_US_MT_FULL_BODY) },
+      { server: false },
+    );
+    const result = await run({
+      countries: ['US'],
+      match: 'name_prefix',
+      orderBy: 'elevation',
+    });
+    expectDeclaredError(searchPlacesTool, result, 'query_required');
+    expect(fetchFake).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['name_required', { query: 'Mount', match: 'name_required', orderBy: 'elevation' }],
+    ['any_field', { query: 'Mount', match: 'any_field', orderBy: 'elevation' }],
+    ['exact_name', { query: 'Springfield', match: 'exact_name', orderBy: 'elevation' }],
+    ['filter-only', { countries: ['US'], featureCodes: ['MT'], orderBy: 'elevation' }],
+  ])('allows orderBy elevation with %s', async (_label, input) => {
+    const fetchFake = serve(SEARCH_ELEV_US_MT_FULL_BODY);
+    const page = successOf<Page>(await run(input));
+    expect(requestedUrls(fetchFake)[0]?.searchParams.get('orderby')).toBe('elevation');
+    expect(page.effectiveQuery).toContain('orderBy elevation');
+  });
+
+  it.each(['population', 'relevance'] as const)(
+    'still allows orderBy %s with match name_prefix',
+    async (orderBy) => {
+      const fetchFake = serve(SEARCH_UNDER_CAP_BODY);
+      const page = successOf<Page>(await run({ query: 'San', match: 'name_prefix', orderBy }));
+      expect(requestedUrls(fetchFake)[0]?.searchParams.get('orderby')).toBe(orderBy);
+      expect(page.effectiveQuery).toBe(`name_prefix "San" · orderBy ${orderBy}`);
+    },
+  );
 
   it.each(['Relevance', 'RELEVANCE'])('sends orderBy %j as orderby=relevance', async (orderBy) => {
     const fetchFake = serve();
@@ -379,6 +468,7 @@ describe('input normalization', () => {
       ['name_startsWith', 'San'],
       ['country', 'US'],
       ['orderby', 'relevance'],
+      ['style', 'FULL'],
       ['maxRows', '5'],
       ['startRow', '0'],
     ]);
@@ -424,7 +514,8 @@ describe('input normalization', () => {
   it('names every word enum value as the advertised enum spells it, offering no other casing', () => {
     const { match, orderBy, cities } = searchPlacesTool.input.shape;
     expectInOrder(match.description, ['name_required', 'any_field', 'exact_name', 'name_prefix']);
-    expectInOrder(orderBy.description, ['relevance', 'population']);
+    expectInOrder(orderBy.description, ['relevance', 'population', 'elevation']);
+    expect(orderBy.description).toContain('SRTM3 DEM');
     expectInOrder(cities.description, ['(cities1000)', '(cities5000)', '(cities15000)']);
     for (const field of [match, orderBy, cities]) {
       expect(field.description).not.toMatch(/case-insensitive/i);
@@ -688,6 +779,7 @@ describe('input normalization', () => {
           ['south', '-18.7084'],
           ['east', '-179.146'],
           ['west', '178.946'],
+          ['style', 'FULL'],
           ['maxRows', '100'],
           ['startRow', '100'],
         ]);
@@ -810,6 +902,7 @@ describe('input normalization', () => {
       cities: '',
       boundingBox: { north: '', south: '', east: '', west: '' },
       orderBy: '',
+      nameLanguage: '',
       limit: '',
       offset: '',
       geonamesUsername: '',
@@ -1051,6 +1144,7 @@ describe('the upstream request', () => {
       ['east', '-122'],
       ['west', '-123'],
       ['orderby', 'population'],
+      ['style', 'FULL'],
       ['maxRows', '25'],
       ['startRow', '50'],
     ]);
@@ -1287,7 +1381,7 @@ describe('feature filters, which GeoNames intersects', () => {
 describe('administrative codes', () => {
   const ADMIN_NAMES = ['adminCode1', 'adminCode2', 'adminCode3', 'adminCode4'] as const;
   const RECOVERY =
-    'Call geonames_search_places again with exactly one country in countries and, beside adminCode2 to adminCode4, the adminCode1 they belong to; geonames_get_place lists the codes of every level in adminLevels.';
+    'Call geonames_search_places again with exactly one country in countries and, beside adminCode2 to adminCode4, the adminCode1 they belong to; geonames_search_places, geonames_get_place, and geonames_reverse_geocode list the codes of every level in adminLevels.';
   const adminParams = (params: [string, string][]) =>
     params.filter(([name]) => name.startsWith('adminCode'));
 
@@ -1508,7 +1602,7 @@ describe('administrative codes', () => {
         `No GeoNames place matched ${page.effectiveQuery}.`,
         'The feature filter may be too narrow; drop it, or check codes with geonames_list_reference topic feature_codes.',
         'Only US were searched; check the codes with geonames_get_countries, or drop countries to search worldwide.',
-        'Only places with adminCode1 TX, adminCode2 999 were searched; admin codes match exactly, zero padding included: copy them from adminLevels of geonames_get_place, or drop the deepest to widen the search.',
+        'Only places with adminCode1 TX, adminCode2 999 were searched; admin codes match exactly, zero padding included: copy them from adminLevels of geonames_search_places or geonames_get_place, or drop the deepest to widen the search.',
         'Only places inside the bounding box were searched; widen or drop boundingBox.',
       ].join(' '),
     );
@@ -1571,12 +1665,16 @@ describe('administrative codes', () => {
     ]);
     for (const name of ['adminCode2', 'adminCode3', 'adminCode4'] as const) {
       const { description } = shape[name];
-      expectInOrder(description, ['geonames_get_place', 'geonames_reverse_geocode', 'adminLevels']);
+      expectInOrder(description, [
+        'geonames_search_places',
+        'geonames_get_place',
+        'geonames_reverse_geocode',
+        'adminLevels',
+      ]);
       expect(description).toContain('adminCode1');
       expect(description).toContain('Case-insensitive');
       expect(description).not.toContain('geonames_get_hierarchy');
       expect(description).not.toContain('geonames_get_children');
-      expect(description).not.toContain('geonames_search_places');
     }
     expect(searchPlacesTool.description).toContain(
       'admin division by its GeoNames code (adminCode1 TX with countries US for Texas)',
@@ -1604,6 +1702,7 @@ describe('results', () => {
         adminCode1: 'WA',
         adminName1: 'Washington',
         iso3166_2: 'WA',
+        adminLevels: [{ level: 1, code: 'WA', name: 'Washington' }],
         population: 737015,
       },
       {
@@ -1621,6 +1720,7 @@ describe('results', () => {
         adminCode1: 'OR',
         adminName1: 'Oregon',
         iso3166_2: 'OR',
+        adminLevels: [{ level: 1, code: 'OR', name: 'Oregon' }],
       },
     ]);
     for (const place of result.places) {
@@ -1633,11 +1733,11 @@ describe('results', () => {
     serve(SEARCH_SPARSE_BODY);
     const result = await run({ query: 'Hong Kong' });
     expect(successOf<Page>(result).places).toEqual([
-      { geonameId: 1819729, name: 'Hong Kong', toponymName: 'Hong Kong' },
+      { geonameId: 1819729, name: 'Hong Kong', toponymName: 'Hong Kong', adminLevels: [] },
     ]);
     const row = tableRows(textOf(result))[2];
     expect(row).toBe(
-      '| 1819729 | Hong Kong | Not available | Not available | Not available | Not available | Not available |',
+      '| 1819729 | Hong Kong | Not available | Not available | Not available | Not available | Not available | Not available |',
     );
   });
 
@@ -1690,6 +1790,132 @@ describe('results', () => {
     expect(byFilter.effectiveQuery).toBe('countries US,GB');
     const exact = successOf<Page>(await run({ query: 'Paris', match: 'exact_name' }));
     expect(exact.effectiveQuery).toBe('exact_name "Paris"');
+  });
+
+  it('returns adminLevels (0–5 levels) and elevation fields on every search row, and applies the Monaco isCountry guard', async () => {
+    serve(SEARCH_SPRINGFIELD_VA_FULL_BODY);
+    const vaResult = await run({
+      query: 'Springfield',
+      match: 'exact_name',
+      countries: ['US'],
+      adminCode1: 'VA',
+      featureClasses: ['P'],
+    });
+    const va = successOf<Page>(vaResult);
+    expect(va.places[0]).toMatchObject({
+      geonameId: 4787117,
+      adminCode1: 'VA',
+      adminName1: 'Virginia',
+      iso3166_2: 'VA',
+      adminLevels: [
+        { level: 1, code: 'VA', name: 'Virginia', geonameId: 6254928 },
+        { level: 2, code: '059', name: 'Fairfax', geonameId: 4758041 },
+      ],
+      elevationInMeters: 75,
+      demElevationInMeters: 77,
+    });
+    expect(textOf(vaResult)).toContain(
+      'ADM1: Virginia (code VA, geonameId 6254928) ISO VA; ADM2: Fairfax (code 059, geonameId 4758041)',
+    );
+    expect(textOf(vaResult)).toContain('75 m recorded · 77 m DEM (SRTM3)');
+
+    serve(SEARCH_MONACO_FULL_BODY);
+    const monacoResult = await run({ query: 'Monaco', countries: ['MC'] });
+    const [capital, country, monteCarlo, adm1] = successOf<Page>(monacoResult).places;
+    expect(country?.adminLevels).toEqual([]);
+    expect(country).not.toHaveProperty('adminCode1');
+    expect(country).not.toHaveProperty('adminName1');
+    expect(country?.demElevationInMeters).toBe(43);
+    for (const row of [capital, monteCarlo, adm1]) {
+      expect(row?.adminCode1).toBe('00');
+      expect(row?.adminLevels).toEqual([{ level: 1, code: '00', geonameId: 3319178 }]);
+    }
+    expect(capital).not.toHaveProperty('demElevationInMeters');
+
+    serve(SEARCH_DEEP_ADMIN_FULL_BODY);
+    const deep = await run({ query: 'Paris' });
+    const paris04 = successOf<Page>(deep).places[2];
+    expect(paris04?.adminLevels).toHaveLength(5);
+    expect(textOf(deep)).toContain('ADM5: Paris 04 (code 75104, geonameId 6618610)');
+
+    serve(SEARCH_ZERO_ADMIN_FULL_BODY);
+    const zero = await run({ featureCodes: ['OCN'] });
+    expect(successOf<Page>(zero).places[0]?.adminLevels).toEqual([]);
+    expect(successOf<Page>(zero).places[0]).not.toHaveProperty('demElevationInMeters');
+    expect(successOf<Page>(zero).places[1]?.demElevationInMeters).toBe(592);
+
+    serve(SEARCH_BADWATER_FULL_BODY);
+    const badwater = await run({ query: 'Badwater', countries: ['US'] });
+    expect(successOf<Page>(badwater).places[0]).toMatchObject({
+      elevationInMeters: -81,
+      demElevationInMeters: -70,
+    });
+    expect(textOf(badwater)).toContain('-81 m recorded · -70 m DEM (SRTM3)');
+
+    serve(SEARCH_DEAD_SEA_FULL_BODY);
+    const deadSea = await run({ query: 'Dead Sea', countries: ['IL'], orderBy: 'elevation' });
+    expect(successOf<Page>(deadSea).places[0]).not.toHaveProperty('elevationInMeters');
+    expect(successOf<Page>(deadSea).places[0]?.demElevationInMeters).toBe(-415);
+    expect(textOf(deadSea)).toContain('| -415 m DEM (SRTM3) |');
+  });
+
+  it('supports nameLanguage with combined filters, echoes it in effectiveQuery, trims fcodeName, and isolates cache entries', async () => {
+    const fetchFake = serve(SEARCH_KYOTO_JA_FULL_BODY);
+    const resJa = await run({
+      query: 'Kyoto',
+      countries: ['JP'],
+      adminCode1: '22',
+      orderBy: 'elevation',
+      nameLanguage: 'JA',
+    });
+    const pageJa = successOf<Page>(resJa);
+    expect(pageJa.effectiveQuery).toBe(
+      'name_required "Kyoto" · countries JP · adminCode1 22 · orderBy elevation · nameLanguage ja',
+    );
+    expect(pageJa.places[0]).toMatchObject({
+      name: '京都市',
+      toponymName: 'Kyoto',
+      countryName: '日本',
+      adminName1: '京都府',
+      adminLevels: [
+        { level: 1, code: '22', name: '京都府', geonameId: 1857907 },
+        { level: 2, code: '1857906', name: '京都市', geonameId: 1857906 },
+        { level: 3, code: '26102', name: '上京区', geonameId: 1860508 },
+      ],
+    });
+    expect(textOf(resJa)).toContain('ADM3: 上京区 (code 26102, geonameId 1860508)');
+
+    // Normalized casing reuses cache; distinct language hits upstream again
+    await run({
+      query: 'Kyoto',
+      countries: ['JP'],
+      adminCode1: '22',
+      orderBy: 'elevation',
+      nameLanguage: 'ja',
+    });
+    await run({
+      query: 'Kyoto',
+      countries: ['JP'],
+      adminCode1: '22',
+      orderBy: 'elevation',
+      nameLanguage: 'local',
+    });
+    expect(requestedUrls(fetchFake).map((url) => url.searchParams.get('lang'))).toEqual([
+      'ja',
+      'local',
+    ]);
+
+    serve(SEARCH_KYOTO_BG_BODY);
+    const bg = successOf<Page>(
+      await run({ query: 'Kyoto', countries: ['JP'], nameLanguage: 'bg' }),
+    );
+    expect(bg.places[0]?.featureName).toBe('център на първостепенна административна единица');
+
+    for (const bad of ['zh-CN', 'pt-BR', '1', 'abcd', '123', 'fr;x']) {
+      expect(errorOf(await run({ query: 'Kyoto', nameLanguage: bad })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+    }
   });
 
   it('answers a status 15 as an empty result, not a failure', async () => {
@@ -2196,17 +2422,19 @@ describe('format()', () => {
     const rendered = textOf(result);
     expect(tableRows(rendered)).toHaveLength(data.places.length + 2);
     expect(rendered).toContain(
-      '| geonameId | Name | Feature | Country | First-level division | Population | Lat, Lng |',
+      '| geonameId | Name | Feature | Country | Admin divisions | Population | Elevation | Lat, Lng |',
     );
     expect(tableRows(rendered)[2]).toBe(
-      '| 5809844 | Seattle | PPLA2 seat of a second-order administrative division (class P: city, village,...) | United States (US) | Washington (code WA) ISO WA | 737,015 | 47.60621, -122.33207 |',
+      '| 5809844 | Seattle | PPLA2 seat of a second-order administrative division (class P: city, village,...) | United States (US) | ADM1: Washington (code WA) ISO WA | 737,015 | Not available | 47.60621, -122.33207 |',
     );
     for (const place of data.places) {
       expect(rendered).toContain(String(place.geonameId));
       expect(rendered).toContain(place.name);
       expect(rendered).toContain(`${place.lat}, ${place.lng}`);
     }
-    expect(rendered).toMatch(/\| Portland \|.*\| Oregon \(code OR\) ISO OR \| Not available \|/);
+    expect(rendered).toMatch(
+      /\| Portland \|.*\| ADM1: Oregon \(code OR\) ISO OR \| Not available \| Not available \|/,
+    );
     expect(rendered).not.toContain('Next page');
   });
 
@@ -2248,7 +2476,7 @@ describe('format()', () => {
       ],
     });
     expect(tableRows(textOf(await run({ query: 'A' })))[2]).toBe(
-      '| 7 | A | (class T) | (NO) | (code 03) | Not available | Not available |',
+      '| 7 | A | (class T) | (NO) | ADM1: (code 03) | Not available | Not available | Not available |',
     );
   });
 
@@ -2266,6 +2494,9 @@ describe('format()', () => {
           fcodeName: hostile,
           countryName: hostile,
           adminName1: hostile,
+          adminCode2: '02|x',
+          adminName2: `County *bold* [link](http://e.test)`,
+          adminId2: '999',
         },
         PORTLAND_ROW,
       ],
@@ -2279,8 +2510,12 @@ describe('format()', () => {
     expect(rendered).toContain('&lt;img src=x&gt;');
     expect(rendered).not.toContain('<img');
     expect(rendered).not.toContain(bidi);
-    const cells = (tableRows(rendered)[2] ?? '').replace(/\\\|/g, '').split('|');
-    expect(cells).toHaveLength(9);
+    const row = tableRows(rendered)[2] ?? '';
+    const cells = row.replace(/\\\|/g, '').split('|');
+    expect(cells).toHaveLength(10);
+    const adminCell = row.split(' | ')[4] ?? '';
+    expect(readLine(adminCell).live).toEqual([]);
+    expect(readLine(adminCell).text).toContain('County *bold* [link](http://e.test)');
   });
 
   it('keeps a hostile query out of the headings and quote lines of content[]', async () => {
@@ -2292,14 +2527,34 @@ describe('format()', () => {
     expect(lines.filter((line) => line.startsWith('**effectiveQuery:**'))).toHaveLength(1);
   });
 
-  it('renders a hand-built output without ctx', () => {
+  it('renders a hand-built output without ctx, including fallback admin1 fields when absent from adminLevels', () => {
     const blocks = searchPlacesTool.format?.({
-      places: [{ geonameId: 1, name: 'Nowhere', toponymName: 'Nowhere' }],
+      places: [
+        { geonameId: 1, name: 'Nowhere', toponymName: 'Nowhere', adminLevels: [] },
+        {
+          geonameId: 2,
+          name: 'IsoOnly',
+          toponymName: 'IsoOnly',
+          iso3166_2: 'WA',
+          adminLevels: [],
+        },
+        {
+          geonameId: 3,
+          name: 'Diverged',
+          toponymName: 'Diverged',
+          adminCode1: 'ALT',
+          adminName1: 'AltName',
+          adminLevels: [{ level: 1, code: 'WA', name: 'Washington', geonameId: 5815135 }],
+        },
+      ],
       nextOffset: 10,
     });
     expect(blocks).toHaveLength(1);
     const [block] = blocks ?? [];
-    expect(block?.type === 'text' ? block.text : '').toContain('| 1 | Nowhere |');
-    expect(block?.type === 'text' ? block.text : '').toContain('Next page: offset 10.');
+    const rendered = block?.type === 'text' ? block.text : '';
+    expect(rendered).toContain('| 1 | Nowhere |');
+    expect(rendered).toContain('ISO WA');
+    expect(rendered).toContain('AltName (code ALT)');
+    expect(rendered).toContain('Next page: offset 10.');
   });
 });

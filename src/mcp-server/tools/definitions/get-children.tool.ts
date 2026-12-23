@@ -18,6 +18,7 @@ import {
   geonamesUsernameInput,
   lowerCased,
   nameContainsInput,
+  nameLanguageInput,
   nameMatcher,
   offsetInput,
   paginate,
@@ -89,6 +90,9 @@ export const getChildrenTool = tool('geonames_get_children', {
     ),
     nameContains: nameContainsInput.describe(
       'Keep only children whose name or toponym name contains every word of this text as a substring (kansas also matches Arkansas), ignoring case, accents, and punctuation. Give at least one letter or digit.',
+    ),
+    nameLanguage: nameLanguageInput.describe(
+      "Language for returned display names (name and adminName1): a 2- or 3-letter ISO 639 code (fr, de, ja, zh, ar, yue) or local (each place's local-language name). Returns the localized form where GeoNames has one and falls back to the default name otherwise; toponymName always stays GeoNames' default name, so nameContains matches either form. Omit for GeoNames' default English names.",
     ),
     limit: clampedLimitInput(MAX_LIMIT, 100),
     offset: offsetInput(),
@@ -246,7 +250,9 @@ export const getChildrenTool = tool('geonames_get_children', {
     }
     const service = getGeoNamesService();
     const account = service.resolveAccount(input.geonamesUsername);
-    const result = await service.children(input.geonameId, hierarchy, account, ctx);
+    const result = await service.children(input.geonameId, hierarchy, account, ctx, {
+      nameLanguage: input.nameLanguage,
+    });
     if (result === undefined) {
       return {
         found: false,

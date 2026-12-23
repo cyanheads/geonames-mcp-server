@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   geonameIdInput,
   geonamesUsernameInput,
+  nameLanguageInput,
   USERNAME_ALIASES,
 } from '@/mcp-server/tools/shared-inputs.js';
 import { getGeoNamesService } from '@/services/geonames/geonames-service.js';
@@ -32,6 +33,9 @@ export const getHierarchyTool = tool('geonames_get_hierarchy', {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     geonameId: geonameIdInput,
+    nameLanguage: nameLanguageInput.describe(
+      "Language for returned display names on each ancestor in chain: a 2- or 3-letter ISO 639 code (fr, de, ja, zh, ar, yue) or local (each place's local-language name). Returns the localized form in name where GeoNames has one and falls back to the default name otherwise; toponymName always stays GeoNames' default name. Omit for GeoNames' default English names.",
+    ),
     geonamesUsername: geonamesUsernameInput,
   }),
   inputAliases: USERNAME_ALIASES,
@@ -145,6 +149,7 @@ export const getHierarchyTool = tool('geonames_get_hierarchy', {
       input.geonameId,
       service.resolveAccount(input.geonamesUsername),
       ctx,
+      { nameLanguage: input.nameLanguage },
     );
     const geonameId = Number(input.geonameId);
     if (chain === undefined) {

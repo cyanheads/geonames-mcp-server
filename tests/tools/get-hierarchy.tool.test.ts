@@ -13,8 +13,10 @@ import { getGeoNamesService } from '@/services/geonames/geonames-service.js';
 import {
   CALLER_USERNAME,
   HIERARCHY_EARTH_ONLY_BODY,
+  HIERARCHY_KYOTO_LOCAL_BODY,
   HIERARCHY_LONDON_BODY,
   HIERARCHY_SEATTLE_BODY,
+  HIERARCHY_SEATTLE_FR_BODY,
   jsonResponse,
   SERVER_USERNAME,
   statusEnvelope,
@@ -128,6 +130,78 @@ describe('geonameId input', () => {
     await run({ geonameId: LONDON_ID, geonamesUsername: CALLER_USERNAME });
     expect(requestedUrls(callerFetch)[0]?.searchParams.get('username')).toBe(CALLER_USERNAME);
   });
+});
+
+describe('nameLanguage', () => {
+  it('sends lang when nameLanguage is set and omits it when absent or blank', async () => {
+    const fetchFake = serve(HIERARCHY_SEATTLE_FR_BODY);
+    const result = await run({ geonameId: '5809844', nameLanguage: 'FR' });
+    expect(paramsOf(requestedUrls(fetchFake)[0] as URL)).toEqual([
+      ['geonameId', '5809844'],
+      ['lang', 'fr'],
+    ]);
+    const data = successOf<Result>(result);
+    expect(data.chain.map((link) => link.name)).toEqual([
+      'Monde',
+      'Amérique du Nord',
+      'États-Unis',
+      'Washington',
+      'Comté de King',
+      'City of Seattle',
+      'Seattle',
+    ]);
+    expect(data.chain[2]?.toponymName).toBe('United States');
+    expect(textOf(result)).toContain(
+      'Monde › Amérique du Nord › États-Unis › Washington › Comté de King › City of Seattle › Seattle',
+    );
+    expect(textOf(result)).toContain('États-Unis (toponym: United States)');
+
+    const blankFetch = serve(HIERARCHY_LONDON_BODY);
+    await run({ geonameId: LONDON_ID, nameLanguage: '  ' });
+    expect(paramsOf(requestedUrls(blankFetch)[0] as URL)).toEqual([['geonameId', LONDON_ID]]);
+  });
+
+  it('supports local names on Kyoto hierarchy', async () => {
+    const fetchFake = serve(HIERARCHY_KYOTO_LOCAL_BODY);
+    const result = await run({ geonameId: '1857910', nameLanguage: 'LOCAL' });
+    expect(paramsOf(requestedUrls(fetchFake)[0] as URL)).toEqual([
+      ['geonameId', '1857910'],
+      ['lang', 'local'],
+    ]);
+    expect(successOf<Result>(result).chain.map((link) => link.name)).toEqual([
+      'Earth',
+      'Asia',
+      '日本',
+      '京都府',
+      '京都市',
+      '上京区',
+      '京都市',
+    ]);
+    expect(textOf(result)).toContain('Earth › Asia › 日本 › 京都府 › 京都市 › 上京区 › 京都市');
+  });
+
+  it('caches distinct languages separately while reusing normalized casings', async () => {
+    const fetchFake = serve(HIERARCHY_SEATTLE_FR_BODY);
+    await run({ geonameId: '5809844' });
+    await run({ geonameId: '5809844', nameLanguage: 'fr' });
+    await run({ geonameId: '5809844', nameLanguage: 'FR' });
+    await run({ geonameId: '5809844', nameLanguage: 'yue' });
+    expect(requestedUrls(fetchFake).map((url) => url.searchParams.get('lang'))).toEqual([
+      null,
+      'fr',
+      'yue',
+    ]);
+  });
+
+  it.each(['zh-CN', 'pt-BR', '123', 'abcd', 'fr;x'])(
+    'rejects invalid nameLanguage %j before any request',
+    async (nameLanguage) => {
+      const fetchFake = serve();
+      const error = errorOf(await run({ geonameId: LONDON_ID, nameLanguage }));
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(fetchFake).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('the chain', () => {

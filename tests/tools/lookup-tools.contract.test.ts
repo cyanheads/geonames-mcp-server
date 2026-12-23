@@ -86,6 +86,7 @@ const CASES: ToolCase[] = [
       'admin_code_unscoped',
       'feature_filter_mismatch',
       'invalid_bounding_box',
+      'elevation_order_unsupported',
     ],
     call: (input, options) =>
       runToolContract(searchPlacesTool, input as RunInput<typeof searchPlacesTool>, options),
@@ -339,6 +340,7 @@ describe.each(CASES)('$name', (toolCase) => {
         reason: 'quota_exhausted',
         window,
         account: 'server',
+        retryable: true,
         recovery: { hint: HINTS.quota_exhausted },
       });
       expect(allText(result)).toContain('reason quota_exhausted');
@@ -373,6 +375,7 @@ describe.each(CASES)('$name', (toolCase) => {
         window: 'local',
         account: 'server',
         retryAfter: 42,
+        retryable: true,
         recovery: { hint: HINTS.quota_exhausted },
       });
       expect(fetchFake).not.toHaveBeenCalled();

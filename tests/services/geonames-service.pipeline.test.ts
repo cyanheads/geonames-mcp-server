@@ -1080,6 +1080,45 @@ describe('cache', () => {
     await page(0);
     expect(fetch).toHaveBeenCalledTimes(5_002);
   });
+
+  it('charges searchJSON cache size from the parsed result rather than discarded style=FULL wire bytes', async () => {
+    const cacheSet = vi.spyOn(ResponseCache.prototype, 'set');
+    const hugeAlternateNames = Array.from({ length: 4_000 }, (_, i) => ({
+      name: `Alternate Name Variant Number ${i}`,
+      lang: 'en',
+    }));
+    const body = {
+      totalResultsCount: 1,
+      geonames: [
+        {
+          geonameId: 5809844,
+          name: 'Seattle',
+          toponymName: 'Seattle',
+          lat: '47.60621',
+          lng: '-122.33207',
+          fcl: 'P',
+          fcode: 'PPLA2',
+          countryCode: 'US',
+          countryName: 'United States',
+          adminCode1: 'WA',
+          adminName1: 'Washington',
+          alternateNames: hugeAlternateNames,
+        },
+      ],
+    };
+    const rawWireBytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+    expect(rawWireBytes).toBeGreaterThan(200_000);
+
+    const fetch = routedFetch({ searchJSON: () => jsonResponse(body) });
+    const service = makeService(fetch);
+    const account = service.resolveAccount(undefined);
+    await service.search({ query: 'Seattle', limit: 1, offset: 0 }, account, ctx);
+
+    expect(cacheSet).toHaveBeenCalledTimes(1);
+    const chargedBytes = cacheSet.mock.calls[0]?.[2] ?? 0;
+    expect(chargedBytes).toBeGreaterThan(0);
+    expect(chargedBytes).toBeLessThan(2_000);
+  });
 });
 
 describe('single-flight', () => {

@@ -25,7 +25,7 @@ export interface Toponym {
   /** GeoNames' class label (`fclName`), trimmed. */
   featureClassName?: string;
   featureCode?: string;
-  /** GeoNames' code label (`fcodeName`). */
+  /** GeoNames' code label (`fcodeName`), trimmed. */
   featureName?: string;
   geonameId: number;
   iso3166_2?: string;
@@ -192,8 +192,18 @@ export interface PostalCountry {
   postalCodeCount: number;
 }
 
+/** A `searchJSON` (`style=FULL`) row: {@link Toponym} plus its admin chain and elevations. */
+export interface SearchPlace extends Toponym {
+  adminLevels: AdminLevel[];
+  demElevationInMeters?: number;
+  elevationInMeters?: number;
+}
+
 /** How `searchJSON` matches `query`. */
 export type SearchMatch = 'any_field' | 'exact_name' | 'name_prefix' | 'name_required';
+
+/** How `searchJSON` orders results. */
+export type SearchOrder = 'elevation' | 'population' | 'relevance';
 
 /** Population tier filter (`cities`). */
 export type CitiesTier = 'cities1000' | 'cities5000' | 'cities15000';
@@ -216,15 +226,17 @@ export interface SearchParams {
   limit: number;
   /** Applied only with `query`. */
   match?: SearchMatch | undefined;
+  /** Sent as `lang` whenever set (2- or 3-letter ISO 639 code or `local`). */
+  nameLanguage?: string | undefined;
   offset: number;
   /** Sent as `orderby` whenever set; unset leaves GeoNames' own order. */
-  orderBy?: 'population' | 'relevance' | undefined;
+  orderBy?: SearchOrder | undefined;
   query?: string | undefined;
 }
 
 /** `searchJSON` result. */
 export interface SearchResult {
-  places: Toponym[];
+  places: SearchPlace[];
   totalCount: number;
 }
 

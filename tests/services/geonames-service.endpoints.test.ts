@@ -172,13 +172,19 @@ describe('search', () => {
     ['name_prefix', [['name_startsWith', 'seattle']]],
   ] as const)('maps match %s onto the query parameters', async (match, expected) => {
     const url = await run({ query: 'seattle', ...(match ? { match } : {}), limit: 10, offset: 0 });
-    expect(paramsOf(url)).toEqual([...expected, ['maxRows', '10'], ['startRow', '0']]);
+    expect(paramsOf(url)).toEqual([
+      ...expected,
+      ['style', 'FULL'],
+      ['maxRows', '10'],
+      ['startRow', '0'],
+    ]);
   });
 
   it('sends no name parameter without a query, even when match is set', async () => {
     const url = await run({ match: 'exact_name', countries: ['US'], limit: 5, offset: 0 });
     expect(paramsOf(url)).toEqual([
       ['country', 'US'],
+      ['style', 'FULL'],
       ['maxRows', '5'],
       ['startRow', '0'],
     ]);
@@ -217,7 +223,8 @@ describe('search', () => {
       featureCodes: ['PPLC'],
       cities: 'cities1000',
       boundingBox: { north: 1, south: 0, east: 1, west: 0 },
-      orderBy: 'population',
+      orderBy: 'elevation',
+      nameLanguage: 'ja',
       adminCode1: 'WA',
       adminCode2: '033',
       adminCode3: '7174408',
@@ -243,24 +250,42 @@ describe('search', () => {
       'east',
       'west',
       'orderby',
+      'lang',
+      'style',
       'maxRows',
       'startRow',
       'username',
     ]);
     expect([...url.searchParams.keys()].every((key) => allowed.has(key))).toBe(true);
+    expect(url.searchParams.get('style')).toBe('FULL');
+    expect(url.searchParams.get('lang')).toBe('ja');
+    expect(url.searchParams.get('orderby')).toBe('elevation');
   });
 
   it.each([undefined, 'name_required', 'any_field', 'exact_name', 'name_prefix'] as const)(
     'sends each explicit orderBy with match %s, and no orderby when it is omitted',
     async (match) => {
       const base = { query: 'x', ...(match ? { match } : {}), limit: 1, offset: 0 };
-      for (const orderBy of ['relevance', 'population'] as const) {
+      for (const orderBy of ['relevance', 'population', 'elevation'] as const) {
         const url = await run({ ...base, orderBy });
         expect(url.searchParams.getAll('orderby'), orderBy).toEqual([orderBy]);
       }
       expect((await run(base)).searchParams.has('orderby')).toBe(false);
     },
   );
+
+  it('caches search requests separately per nameLanguage', async () => {
+    const { fetch, service, account } = setup('searchJSON', SEARCH_BODY);
+    await service.search({ query: 'Kyoto', limit: 3, offset: 0 }, account, ctx);
+    await service.search({ query: 'Kyoto', nameLanguage: 'ja', limit: 3, offset: 0 }, account, ctx);
+    await service.search({ query: 'Kyoto', nameLanguage: 'fr', limit: 3, offset: 0 }, account, ctx);
+    await service.search({ query: 'Kyoto', nameLanguage: 'ja', limit: 3, offset: 0 }, account, ctx);
+    expect(requestedUrls(fetch).map((url) => url.searchParams.get('lang'))).toEqual([
+      null,
+      'ja',
+      'fr',
+    ]);
+  });
 
   it('sends adminCode1 to adminCode4 as given, right after country', async () => {
     const url = await run({
@@ -280,6 +305,7 @@ describe('search', () => {
       ['adminCode3', '09162'],
       ['adminCode4', '09162000'],
       ['featureCode', 'PPLA'],
+      ['style', 'FULL'],
       ['maxRows', '1'],
       ['startRow', '0'],
     ]);
@@ -297,6 +323,7 @@ describe('search', () => {
       ['country', 'FR'],
       ['adminCode1', '11'],
       ['adminCode3', '923'],
+      ['style', 'FULL'],
       ['maxRows', '1'],
       ['startRow', '0'],
     ]);
@@ -307,6 +334,7 @@ describe('search', () => {
     expect(paramsOf(url)).toEqual([
       ['featureCode', 'PPLA'],
       ['orderby', 'relevance'],
+      ['style', 'FULL'],
       ['maxRows', '1'],
       ['startRow', '0'],
     ]);
@@ -333,6 +361,7 @@ describe('search', () => {
         adminCode1: 'WA',
         adminName1: 'Washington',
         iso3166_2: 'WA',
+        adminLevels: [{ level: 1, code: 'WA', name: 'Washington' }],
         population: 737015,
       },
       expect.not.objectContaining({ population: expect.anything() }),
@@ -468,6 +497,25 @@ describe('hierarchy', () => {
     expect(paramsOf(url)).toEqual([['geonameId', '2643743']]);
   });
 
+  it('sends lang when nameLanguage is set and caches each language separately', async () => {
+    const { fetch, service, account } = setup('hierarchyJSON', HIERARCHY_LONDON_BODY);
+    await service.hierarchy('2643743', account, ctx);
+    await service.hierarchy('2643743', account, ctx, { nameLanguage: 'fr' });
+    await service.hierarchy('2643743', account, ctx, { nameLanguage: 'local' });
+    await service.hierarchy('2643743', account, ctx, { nameLanguage: 'fr' });
+    expect(requestedUrls(fetch).map((url) => paramsOf(url))).toEqual([
+      [['geonameId', '2643743']],
+      [
+        ['geonameId', '2643743'],
+        ['lang', 'fr'],
+      ],
+      [
+        ['geonameId', '2643743'],
+        ['lang', 'local'],
+      ],
+    ]);
+  });
+
   it('returns the chain Earth-first when it ends at the requested id', async () => {
     const { service, account } = setup('hierarchyJSON', HIERARCHY_LONDON_BODY);
     const chain = await service.hierarchy('2643743', account, ctx);
@@ -523,6 +571,31 @@ describe('children', () => {
     const url = requestedUrls(fetch)[0] as URL;
     expect(url.pathname).toBe('/childrenJSON');
     expect(paramsOf(url)).toEqual([['geonameId', '6269513'], ['maxRows', '1000'], ...extra]);
+  });
+
+  it('sends lang when nameLanguage is set and caches each language separately', async () => {
+    const { fetch, service, account } = setup('childrenJSON', CHILDREN_ENGLAND_BODY);
+    await service.children('6269513', 'administrative', account, ctx);
+    await service.children('6269513', 'administrative', account, ctx, { nameLanguage: 'ja' });
+    await service.children('6269513', 'tourism', account, ctx, { nameLanguage: 'ja' });
+    await service.children('6269513', 'administrative', account, ctx, { nameLanguage: 'ja' });
+    expect(requestedUrls(fetch).map((url) => paramsOf(url))).toEqual([
+      [
+        ['geonameId', '6269513'],
+        ['maxRows', '1000'],
+      ],
+      [
+        ['geonameId', '6269513'],
+        ['maxRows', '1000'],
+        ['lang', 'ja'],
+      ],
+      [
+        ['geonameId', '6269513'],
+        ['maxRows', '1000'],
+        ['hierarchy', 'tourism'],
+        ['lang', 'ja'],
+      ],
+    ]);
   });
 
   it('returns the children with the upstream total', async () => {

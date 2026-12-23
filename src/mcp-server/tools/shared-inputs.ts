@@ -337,6 +337,18 @@ export const lngInput = z
   .max(180)
   .describe('Longitude in decimal degrees, -180 to 180.');
 
+/** Optional upstream display language (`lang`): a 2- or 3-letter ISO 639 code or `local`. */
+export const nameLanguageInput = blankAsUnset(
+  lowerCased(
+    z
+      .string()
+      .regex(/^(?:[a-z]{2,3}|local)$/)
+      .optional(),
+  ),
+).describe(
+  "Language for returned display names: a 2- or 3-letter ISO 639 code (fr, de, ja, zh, ar, yue) or local (each place's local-language name). Returns the localized form in name where GeoNames has one and falls back to the default name otherwise; toponymName always stays GeoNames' default name. Omit for GeoNames' default English names.",
+);
+
 /** Optional local name filter; see {@link nameMatcher}. */
 export const nameContainsInput = blankAsUnset(z.string().max(100).optional()).describe(
   'Keep only entries whose name contains every word of this text as a substring (kansas also matches Arkansas), ignoring case, accents, and punctuation. Give at least one letter or digit.',

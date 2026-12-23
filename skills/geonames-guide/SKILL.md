@@ -4,7 +4,7 @@ description: Gates and identifier crossings for the geonames_* gazetteer tools. 
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -48,7 +48,7 @@ Where `geonames_get_place` lists a `wkdt` identifier, it is the Wikidata QID for
 
 7. **Take the timezone at a coordinate from `geonames_reverse_geocode`.** Set `includeTimezone`, with `nearbyLimit` 0 if you need nothing else. The timezone on a `geonames_get_place` record is the zone GeoNames associates with that feature, not one verified at its coordinates. On a feature with no country it can be far off. South Pacific Ocean (4030483, at −45, −130) carries Pacific/Tongatapu (+13), but `geonames_reverse_geocode` at those same coordinates finds no IANA zone and offsets of −9.
 
-8. **Nearest-place lists cannot be continued in distance order.** `geonames_reverse_geocode` lists at most the nearest 50 and does not page. Mode `nearby` of `geonames_find_postal_codes` lists at most 100 and takes no `offset`. Search orders only by relevance or population. In a dense city the cap covers little ground: in one probe, the nearest 8 places to downtown Seattle all lay within 1.2 km. To list every place or feature within a radius:
+8. **Nearest-place lists cannot be continued in distance order.** `geonames_reverse_geocode` lists at most the nearest 50 and does not page. Mode `nearby` of `geonames_find_postal_codes` lists at most 100 and takes no `offset`. Search orders only by relevance, population, or elevation. In a dense city the cap covers little ground: in one probe, the nearest 8 places to downtown Seattle all lay within 1.2 km. To list every place or feature within a radius:
    1. Run the `geonames_search_places` call that the full-page notice of `geonames_reverse_geocode` prints; its box encloses the circle.
    2. Page to the end. The search reaches its first 5,100 rows, so split the box when `totalCount` runs past that.
    3. Compute each row's distance from its `lat`/`lng`, and keep the rows inside the radius. GeoNames' own distances run up to about 0.5% shorter than a haversine on a 6,371 km sphere, so allow that much slack at the edge. Drop sections by `featureCode` only before you rank or sum populations (Gate 3).
@@ -61,4 +61,4 @@ Where `geonames_get_place` lists a `wkdt` identifier, it is the Wikidata QID for
 
 **What a point is in, and its local time.** Call `geonames_reverse_geocode` with `nearbyLimit` 0 and `includeTimezone`. That returns the country, the divisions, and the IANA zone with local time, without the nearby lookup's 3 or 4 credits. Add the nearby lookup only when you need a settlement name, and apply Gate 6 before naming the country.
 
-**One place from an ambiguous name.** Put the admin name or code in the query text (`Springfield, IL` ranked Springfield, IL first), or pass `countries` with `adminCode1`. Add `featureClasses` P for a settlement or A for a division (Gate 3). Confirm the pick from `adminName1`, `featureCode`, and `population` before you chain its geonameId.
+**One place from an ambiguous name.** Put the admin name or code in the query text (`Springfield, IL` ranked Springfield, IL first), or pass `countries` with `adminCode1`. Add `featureClasses` P for a settlement or A for a division (Gate 3). Confirm the pick from `adminLevels` (or `adminName1`), `featureCode`, and `population` before you chain its geonameId.

@@ -27,6 +27,7 @@ import {
   listInput,
   lngInput,
   nameContainsInput,
+  nameLanguageInput,
   nameMatcher,
   offsetInput,
   paginate,
@@ -618,6 +619,33 @@ describe('latInput and lngInput', () => {
   );
 });
 
+describe('nameLanguageInput', () => {
+  it.each([
+    ['ja', 'ja'],
+    ['fr', 'fr'],
+    ['bg', 'bg'],
+    ['yue', 'yue'],
+    ['local', 'local'],
+    ['JA', 'ja'],
+    ['Fr', 'fr'],
+    ['LOCAL', 'local'],
+    ['  de  ', 'de'],
+  ])('normalizes %j to %j', (input, expected) => {
+    expect(ok(nameLanguageInput, input)).toBe(expected);
+  });
+
+  it.each([undefined, '', '   '])('reads %j as unset', (value) => {
+    expect(ok(nameLanguageInput, value)).toBeUndefined();
+  });
+
+  it.each(['zh-CN', 'pt-BR', 'zh-hans', '1', 'a', 'abcd', '123', 'fr;x', 'fr_1793', 'fr de'])(
+    'rejects %j',
+    (value) => {
+      rejects(nameLanguageInput, value);
+    },
+  );
+});
+
 describe('nameContainsInput', () => {
   it.each(['', '   '])('reads %j as unset', (value) => {
     expect(ok(nameContainsInput, value)).toBeUndefined();
@@ -973,8 +1001,11 @@ describe('advertised input schemas', () => {
       'geonames_search_places.featureCodes',
       'geonames_search_places.cities',
       'geonames_search_places.orderBy',
+      'geonames_search_places.nameLanguage',
       'geonames_get_place.nameLanguages',
+      'geonames_get_hierarchy.nameLanguage',
       'geonames_get_children.hierarchy',
+      'geonames_get_children.nameLanguage',
       'geonames_reverse_geocode.cities',
       'geonames_reverse_geocode.featureClasses',
       'geonames_reverse_geocode.featureCodes',
