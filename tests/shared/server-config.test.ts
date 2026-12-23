@@ -23,13 +23,13 @@ afterEach(() => {
 });
 
 /**
- * A fresh module instance, so the memoized config starts empty. The framework entry
- * points load the project `.env` on import, so they load first and the test then sets
- * the variable it wants before the config module reads it.
+ * A fresh module instance, so the memoized config starts empty. Trigger the framework's
+ * one-time `.env` load before mutating `process.env`, so a local `.env` does not refill
+ * the variable when testing the unset case.
  */
 async function freshConfig(value: string | undefined) {
-  await import('@cyanheads/mcp-ts-core');
-  await import('@cyanheads/mcp-ts-core/config');
+  const { parseConfig } = await import('@cyanheads/mcp-ts-core/config');
+  parseConfig();
   if (value === undefined) delete process.env[ENV_VAR];
   else process.env[ENV_VAR] = value;
   const { getServerConfig } = await import('@/config/server-config.js');
