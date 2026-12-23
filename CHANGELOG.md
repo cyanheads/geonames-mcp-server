@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.2](changelog/0.2.x/0.2.2.md) — 2026-12-23
+
+Adds elevation ordering and elevation fields on geonames_search_places, nameLanguage across search, children, and hierarchy tools, full adminLevels on search rows, and opt-in usage reports.
+
 ## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-11-15
 
 geonames_search_places accepts a boundingBox with west above east as crossing the 180° meridian, geonames_reverse_geocode prints one such box when a full nearby page's radius meets the meridian, and the Country line of a continent record names the missing country.
