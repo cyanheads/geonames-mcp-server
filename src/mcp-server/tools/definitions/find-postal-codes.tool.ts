@@ -1,8 +1,8 @@
 /**
  * @fileoverview geonames_find_postal_codes — postal codes by code or place name
  * (`postalCodeSearchJSON`, 1 credit, paged by offset) or near a coordinate
- * (`findNearbyPostalCodesJSON`, 2 credits), both cached a day. A `limit` above 100 is held to
- * 100, and each call asks for one row past the page, which alone says whether more remain.
+ * (`findNearbyPostalCodesJSON`, 2 credits), both cached a day. A `limit` above 499 is held to
+ * 499, and each call asks for one row past the page, which alone says whether more remain.
  * @module mcp-server/tools/definitions/find-postal-codes.tool
  */
 
@@ -18,19 +18,25 @@ import {
   latInput,
   lngInput,
   lowerCased,
+  normalizeUpstreamQuery,
   offsetInput,
+  TYPOGRAPHIC_DASHES,
   USERNAME_ALIASES,
   unknownCountryCodes,
   unlistedCountriesFragment,
 } from '@/mcp-server/tools/shared-inputs.js';
 import { type GeoNamesAccount, getGeoNamesService } from '@/services/geonames/geonames-service.js';
+import type { PostalCode } from '@/services/geonames/types.js';
 import { reasonOf } from '@/services/geonames/upstream-errors.js';
 import { renderNotice, tableCell } from '@/utils/inline-text.js';
 
 const MODES = ['code', 'place_name', 'nearby'] as const;
 
-/** The most rows one call returns; a larger `limit` is held to it. */
-const MAX_LIMIT = 100;
+/**
+ * The most rows one call returns; a larger `limit` is held to it. Leaves room for the
+ * one-row lookahead (`maxRows=500`, GeoNames' free-tier ceiling and 2-credit tier).
+ */
+const MAX_LIMIT = 499;
 
 /** GeoNames' free service pages postal searches no further than `startRow=5000` (status 14 beyond). */
 const MAX_OFFSET = 5000;
@@ -40,6 +46,77 @@ const MAX_RADIUS_KM = 30;
 
 /** Countries GeoNames holds only as code prefixes: Ireland's Eircode routing keys, Malta's letter prefixes. */
 const PREFIX_ONLY = new Set(['IE', 'MT']);
+
+/** Single-character foldings not decomposed by NFKD, applied after lower-casing. */
+const FOLD_SPECIAL = new Map<string, string>([
+  ['ß', 'ss'],
+  ['æ', 'ae'],
+  ['œ', 'oe'],
+  ['ł', 'l'],
+  ['ø', 'o'],
+  ['đ', 'd'],
+  ['ð', 'd'],
+  ['ı', 'i'],
+]);
+
+/** Characters mapped by {@link FOLD_SPECIAL}. */
+const FOLD_SPECIAL_CHARS = /[ßæœłøđðı]/g;
+
+/** Combining marks stripped after NFKD decomposition. */
+const COMBINING_MARKS = /\p{M}+/gu;
+
+/** German, Nordic, and French digraphs collapsed after NFKD mark stripping. */
+const UMLAUT_DIGRAPHS = /[aou]e/g;
+
+/** Alphanumeric tokens in a folded place name. */
+const ALPHANUMERIC_TOKENS = /[\p{L}\p{N}]+/gu;
+
+/** Whether a token contains at least one Unicode letter. */
+const HAS_LETTER = /\p{L}/u;
+
+/** Notice fragment emitted in mode `place_name` at offset 0 when no returned `placeName` matches the query. */
+const LOCAL_SPELLING_MISMATCH_NOTICE =
+  'No place on this page is spelled like the query. GeoNames stores postal places under local spellings (such as Praha for Prague), so partial or admin-name matches can be incomplete; if you searched a translated name, find the local spelling with geonames_search_places (nameLanguage "local") and retry.';
+
+/** Local-spelling advice appended to generic zero-hit notices at offset 0 when `placeName` is set. */
+const LOCAL_SPELLING_ZERO_HIT_ADVICE =
+  'GeoNames stores postal places under local spellings (such as Praha for Prague); if you searched a translated name, find the local spelling with geonames_search_places (nameLanguage "local") and retry.';
+
+/**
+ * Folds a postal place name or query for local-spelling comparison:
+ * lower-case, map `ß`→`ss`, `æ`→`ae`, `œ`→`oe`, `ł`→`l`, `ø`→`o`, `đ`/`ð`→`d`, `ı`→`i`,
+ * NFKD-decompose and strip combining marks, then collapse `ae`→`a`, `oe`→`o`, `ue`→`u`.
+ */
+export function foldForPostalMatch(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(FOLD_SPECIAL_CHARS, (char) => FOLD_SPECIAL.get(char) ?? char)
+    .normalize('NFKD')
+    .replace(COMBINING_MARKS, '')
+    .replace(UMLAUT_DIGRAPHS, (pair) => pair[0] ?? pair);
+}
+
+/**
+ * Whether a non-empty returned page has no `placeName` containing any significant query
+ * word as a substring after {@link foldForPostalMatch} on both sides. Keeps query tokens
+ * of length ≥ 3 with a letter, falling back to all tokens only if none qualifies; skips
+ * the check (`false`) when the query has no alphanumeric tokens or the page is empty.
+ */
+export function placeNameMismatchesPage(
+  query: string,
+  postalCodes: readonly Pick<PostalCode, 'placeName'>[],
+): boolean {
+  if (postalCodes.length === 0) return false;
+  const rawTokens = foldForPostalMatch(query).match(ALPHANUMERIC_TOKENS);
+  if (rawTokens === null) return false;
+  const uniqueTokens = [...new Set(rawTokens)];
+  const significant = uniqueTokens.filter((token) => token.length >= 3 && HAS_LETTER.test(token));
+  const kept = significant.length > 0 ? significant : uniqueTokens;
+  return !postalCodes.some(({ placeName }) => {
+    const folded = foldForPostalMatch(placeName);
+    return kept.some((token) => folded.includes(token));
+  });
+}
 
 /**
  * The requested countries GeoNames holds no postal data for, read from the cached
@@ -55,7 +132,7 @@ async function uncoveredCountries(
   try {
     const coverage = await getGeoNamesService().postalCountries(account, ctx);
     const covered = new Set(coverage.map(({ countryCode }) => countryCode));
-    return countries.filter((code) => !covered.has(code));
+    return [...new Set(countries)].filter((code) => !covered.has(code));
   } catch (error) {
     if (ctx.signal.aborted) throw error;
     logger.debug(
@@ -79,16 +156,18 @@ const division = (name?: string, code?: string, iso?: string): string =>
 export const findPostalCodesTool = tool('geonames_find_postal_codes', {
   title: 'Find GeoNames postal codes',
   description:
-    'Look up postal codes in the GeoNames postal database (122 countries): mode code resolves a postal code to its place, admin names, and centroid; mode place_name finds postal codes for a place name; both page with offset, up to 5000; mode nearby lists postal codes within radiusKm (up to 30 km) of a coordinate, nearest first. Ireland returns only Eircode routing keys and Malta only the letter prefix; the United Kingdom (GB), Canada, and the Netherlands hold both full codes and their outward or district prefixes. Check coverage with geonames_list_reference topic postal_countries. Costs 1 GeoNames credit (2 for nearby); a code or place_name lookup with countries that returns nothing at offset 0 also reads the postal coverage list, 1 more credit unless that list is cached. Repeat lookups are cached.',
+    'Look up postal codes in the GeoNames postal database (122 countries): mode code resolves a postal code to its place, admin names, and centroid; mode place_name finds postal codes for a place name; both page with offset, up to 5000; mode nearby lists postal codes within radiusKm (up to 30 km) of a coordinate, nearest first. Ireland returns only Eircode routing keys and Malta only the letter prefix; the United Kingdom (GB), Canada, and the Netherlands hold both full codes and their outward or district prefixes. Check coverage with geonames_list_reference topic postal_countries. Costs 1 GeoNames credit (2 for nearby); a code or place_name lookup adds 1 credit when a zero-hit placeName fallback retry or offset > 0 probe runs (unless cached), and any mode with countries adds 1 credit to read the postal coverage list when no postal code matches countries at offset 0 (unless cached). Repeat lookups are cached.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     mode: lowerCased(z.enum(MODES)).describe(
-      'What to look up. code: the place for postalCode (required). place_name: the postal codes of placeName (required). nearby: postal codes around lat and lng (both required; countries not accepted).',
+      'What to look up. code: the place for postalCode (required). place_name: the postal codes of placeName (required). nearby: postal codes around lat and lng (both required; offset not accepted).',
     ),
     postalCode: blankAsUnset(
       z.preprocess(
         (value: unknown) =>
-          typeof value === 'string' ? value.replace(/\s+/g, ' ').toUpperCase() : value,
+          typeof value === 'string'
+            ? value.replace(TYPOGRAPHIC_DASHES, '-').replace(/\s+/g, ' ').toUpperCase()
+            : value,
         z
           .string()
           .regex(/^[A-Z0-9][A-Z0-9 -]{0,11}$/)
@@ -98,19 +177,24 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
       'Postal code to resolve, such as 98101, SW1A 1AA, or K1A 0A1: capital letters, digits, spaces, and hyphens, up to 12 characters. Required in mode code; in mode place_name it narrows the match; not used in mode nearby.',
     ),
     placeName: blankAsUnset(z.string().max(100).optional()).describe(
-      'Place name to find postal codes for, up to 100 characters. GeoNames matches it against place, admin, and country names. Required in mode place_name; in mode code it narrows the match; not used in mode nearby.',
+      'Place name to find postal codes for, up to 100 characters. GeoNames stores postal places under local spellings (such as Praha for Prague) and matches against place, admin, and country names, so an English exonym can miss codes or return none; find the local spelling with geonames_search_places (nameLanguage "local"). Required in mode place_name; in mode code it narrows the match; not used in mode nearby.',
     ),
-    lat: blankAsUnset(latInput.optional()).describe(
-      'Latitude in decimal degrees, -90 to 90. Required in mode nearby.',
-    ),
-    lng: blankAsUnset(lngInput.optional()).describe(
-      'Longitude in decimal degrees, -180 to 180. Required in mode nearby.',
-    ),
-    radiusKm: blankAsUnset(z.number().positive().max(MAX_RADIUS_KM).default(10)).describe(
-      "Search radius in kilometres for mode nearby, above 0 and at most 30 (GeoNames' free-tier limit). Default 10.",
-    ),
+    lat: latInput
+      .optional()
+      .describe('Latitude in decimal degrees, -90 to 90. Required in mode nearby.'),
+    lng: lngInput
+      .optional()
+      .describe('Longitude in decimal degrees, -180 to 180. Required in mode nearby.'),
+    radiusKm: z
+      .number()
+      .positive()
+      .max(MAX_RADIUS_KM)
+      .default(10)
+      .describe(
+        "Search radius in kilometres for mode nearby, above 0 and at most 30 (GeoNames' free-tier limit). Default 10.",
+      ),
     countries: countriesInput.describe(
-      "Countries to look up postal codes in: ISO 3166-1 codes, up to 10, as a list: alpha-2 (US, GB, DE), alpha-3 (USA, GBR, DEU), or three-digit numeric (840, 826, 276), each sent to GeoNames as alpha-2. UK is accepted for GB and FL for LI. A listed country also returns the territories GeoNames files under it (GB also returns IM, JE, and GG), each postal code's countryCode naming its own country. Modes code and place_name only.",
+      "Countries to look up postal codes in: ISO 3166-1 codes, up to 10, as a list: alpha-2 (US, GB, DE), alpha-3 (USA, GBR, DEU), or three-digit numeric (840, 826, 276), each sent to GeoNames as alpha-2. UK is accepted for GB and FL for LI. A listed country also returns the territories GeoNames files under it (GB also returns IM, JE, and GG), each postal code's countryCode naming its own country. Accepted in all modes; in mode nearby, GeoNames may still prepend the query point's own polygon-resolved postal area at distance 0 even when countries excludes it.",
     ),
     limit: clampedLimitInput(MAX_LIMIT, 10),
     offset: offsetInput(MAX_OFFSET).describe(
@@ -159,7 +243,7 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
               .number()
               .optional()
               .describe(
-                "Latitude of the postal code's centroid in decimal degrees. In mode nearby, the first US row is the query point itself (GeoNames resolves it from ZIP-code areas). Absent when GeoNames sent none.",
+                "Latitude of the postal code's centroid in decimal degrees. In mode nearby, a distance-0 first row carries the query point itself where GeoNames resolves the containing postal area from polygons (such as US, CA, MX, and PR). Absent when GeoNames sent none.",
               ),
             lng: z
               .number()
@@ -191,12 +275,12 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
         'True when more postal codes remain past this page; in mode nearby, more lie within radiusKm.',
       ),
     shown: z.number().describe('Postal codes returned on this page.'),
-    cap: z.number().describe('The limit applied: limit as given, or 100 when it asked for more.'),
+    cap: z.number().describe('The limit applied: limit as given, or 499 when it asked for more.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance: why nothing matched or nothing lies at offset, or how to reach the postal codes past this page (naming a limit held to 100), and which postal codes on the page lie in countries that countries does not list.',
+        'Guidance: the placeName spelling sent when normalized or retried, why nothing matched (including local-spelling advice when placeName is set) or nothing lies at offset, how to reach the postal codes past this page (naming a limit held to 499), when row 1 in mode nearby is the query point rather than a match for countries, which postal codes on the page lie in countries that countries does not list, and in mode place_name at offset 0 when no returned placeName is spelled like the query (suggesting retrying with the local spelling).',
       ),
   },
   enrichmentTrailer: { notice: { render: renderNotice } },
@@ -204,9 +288,9 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
     {
       reason: 'mode_fields_mismatch',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A field the mode requires is missing, or countries is given or offset above 0 in mode nearby. The message names the field.',
+      when: 'A field the mode requires is missing, or offset above 0 in mode nearby. The message names the field.',
       recovery:
-        'Supply the fields the chosen mode needs (code: postalCode; place_name: placeName; nearby: lat and lng, without countries or offset) and call geonames_find_postal_codes again.',
+        'Supply the fields the chosen mode needs (code: postalCode; place_name: placeName; nearby: lat and lng, without offset) and call geonames_find_postal_codes again.',
       severity: 'notice',
     },
     {
@@ -279,12 +363,6 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
         const missing = [lat === undefined && 'lat', lng === undefined && 'lng'].filter(Boolean);
         throw ctx.fail('mode_fields_mismatch', `mode nearby needs ${missing.join(' and ')}.`);
       }
-      if (countries !== undefined) {
-        throw ctx.fail(
-          'mode_fields_mismatch',
-          'mode nearby does not take countries: the coordinate already places the search.',
-        );
-      }
       if (offset > 0) {
         throw ctx.fail(
           'mode_fields_mismatch',
@@ -301,18 +379,34 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
 
     const service = getGeoNamesService();
     const account = service.resolveAccount(input.geonamesUsername);
+    const normalizedPlace =
+      !point && placeName !== undefined
+        ? normalizeUpstreamQuery(placeName, { rewriteOperators: false })
+        : undefined;
+    let activePlaceName = normalizedPlace?.primary;
     /** One row past the page: GeoNames sends no total, so the extra row is what says more remain. */
-    const rows = point
-      ? await service.postalNearby(
-          { ...point, radiusKm: input.radiusKm, limit: limit + 1 },
-          account,
-          ctx,
-        )
-      : await service.postalSearch(
-          { limit: limit + 1, offset, postalCode, placeName, countries },
-          account,
-          ctx,
-        );
+    let rows: PostalCode[];
+    if (point) {
+      rows = await service.postalNearby(
+        { ...point, radiusKm: input.radiusKm, limit: limit + 1, countries },
+        account,
+        ctx,
+      );
+    } else {
+      const searchPage = (name: string | undefined, page = { limit: limit + 1, offset }) =>
+        service.postalSearch({ ...page, postalCode, placeName: name, countries }, account, ctx);
+      if (normalizedPlace?.fallback !== undefined && offset > 0) {
+        // Cached 24 h probe decides primary vs fallback before spending credits at `offset`.
+        if ((await searchPage(normalizedPlace.primary, { limit: 1, offset: 0 })).length === 0) {
+          activePlaceName = normalizedPlace.fallback;
+        }
+      }
+      rows = await searchPage(activePlaceName);
+      if (rows.length === 0 && normalizedPlace?.fallback !== undefined && offset === 0) {
+        activePlaceName = normalizedPlace.fallback;
+        rows = await searchPage(activePlaceName);
+      }
+    }
     const postalCodes = rows.slice(0, limit);
     const more = rows.length > limit;
     const next = offset + limit;
@@ -322,8 +416,11 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
 
     const shown = postalCodes.length;
     ctx.enrich({ shown });
-    /** The notice's fragments: clamp, more-rows, outside countries; or the past-end or zero-hit ones alone. */
+    /** The notice's fragments: rewritten placeName, then clamp, more-rows, outside countries, local-spelling mismatch, or past-end / zero-hit. */
     const fragments: string[] = [];
+    if (activePlaceName !== undefined && activePlaceName !== placeName) {
+      fragments.push(`Searched placeName as "${activePlaceName}".`);
+    }
     if (more) {
       ctx.enrich.truncated({ shown, cap: limit });
       if (clampFragment !== undefined) fragments.push(clampFragment);
@@ -346,48 +443,98 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
         fragments.push(`More postal codes match; call again with offset ${next}.`);
       }
     }
+    const firstRow = postalCodes[0];
+    const queryPointRow =
+      point !== undefined &&
+      countries !== undefined &&
+      firstRow !== undefined &&
+      !countries.includes(firstRow.countryCode) &&
+      firstRow.distanceInKm === 0 &&
+      firstRow.lat === point.lat &&
+      firstRow.lng === point.lng
+        ? firstRow
+        : undefined;
+    if (queryPointRow !== undefined) {
+      fragments.push(
+        `Row 1 (${queryPointRow.countryCode} ${queryPointRow.postalCode}) is the query point's postal area, not a match for countries.`,
+      );
+    }
     const unlisted = unlistedCountriesFragment(
-      postalCodes.map(({ countryCode }) => countryCode),
+      (queryPointRow !== undefined ? postalCodes.slice(1) : postalCodes).map(
+        ({ countryCode }) => countryCode,
+      ),
       countries,
       'postal code',
     );
     if (unlisted !== undefined) fragments.push(unlisted);
+    if (
+      mode === 'place_name' &&
+      offset === 0 &&
+      shown > 0 &&
+      activePlaceName !== undefined &&
+      placeNameMismatchesPage(activePlaceName, postalCodes)
+    ) {
+      fragments.push(LOCAL_SPELLING_MISMATCH_NOTICE);
+    }
     if (shown === 0 && offset > 0) {
       fragments.push(
         `No postal code at offset ${offset}; GeoNames reports no total, so the matches end before this offset or there are none. Call again with a smaller offset.`,
       );
-    } else if (shown === 0) {
-      if (mode === 'nearby') {
+    } else if (
+      mode === 'nearby' &&
+      (shown === 0 || (queryPointRow !== undefined && shown === 1 && !more))
+    ) {
+      if (countries === undefined) {
         fragments.push(
           input.radiusKm < MAX_RADIUS_KM
             ? `No postal code within ${input.radiusKm} km; raise radiusKm (max ${MAX_RADIUS_KM}).`
             : `No postal code within ${MAX_RADIUS_KM} km, the widest radius; check that GeoNames holds postal data for this country with geonames_list_reference topic postal_countries.`,
         );
       } else {
-        if (mode === 'code' && postalCode !== undefined && /^\d{5}-\d{4}$/.test(postalCode)) {
-          fragments.push('GeoNames stores 5-digit US ZIP codes; retry with the first five digits.');
-        }
-        if (mode === 'code' && countries?.some((code) => PREFIX_ONLY.has(code))) {
+        const requested = [...new Set(countries)];
+        const uncovered = await uncoveredCountries(requested, account, ctx);
+        if (uncovered.length > 0) {
           fragments.push(
-            'GeoNames stores only the Eircode routing key (first 3 characters) for Ireland and the letter prefix for Malta; retry with that prefix.',
+            `GeoNames has no postal data for ${uncovered.join(', ')}; see geonames_list_reference topic postal_countries.`,
           );
         }
-        if (countries !== undefined) {
-          const uncovered = await uncoveredCountries(countries, account, ctx);
-          if (uncovered.length > 0) {
-            fragments.push(
-              `GeoNames has no postal data for ${uncovered.join(', ')}; see geonames_list_reference topic postal_countries.`,
-            );
-          }
-        }
-        if (fragments.length === 0) {
+        const uncoveredSet = new Set(uncovered);
+        const covered = requested.filter((code) => !uncoveredSet.has(code));
+        if (covered.length > 0) {
           fragments.push(
-            mode === 'code'
-              ? 'No postal code matched; check the spelling, or try mode place_name with the town name.'
-              : `No postal code matched "${placeName ?? ''}"; check the spelling of placeName.`,
+            input.radiusKm < MAX_RADIUS_KM
+              ? `No postal code in ${covered.join(', ')} lies within ${input.radiusKm} km; raise radiusKm (max ${MAX_RADIUS_KM}) or drop countries.`
+              : `No postal code in ${covered.join(', ')} lies within ${MAX_RADIUS_KM} km, the widest radius; drop countries or search from another point.`,
           );
         }
       }
+    } else if (shown === 0) {
+      const zeroHit: string[] = [];
+      if (mode === 'code' && postalCode !== undefined && /^\d{5}-\d{4}$/.test(postalCode)) {
+        zeroHit.push('GeoNames stores 5-digit US ZIP codes; retry with the first five digits.');
+      }
+      if (mode === 'code' && countries?.some((code) => PREFIX_ONLY.has(code))) {
+        zeroHit.push(
+          'GeoNames stores only the Eircode routing key (first 3 characters) for Ireland and the letter prefix for Malta; retry with that prefix.',
+        );
+      }
+      if (countries !== undefined) {
+        const uncovered = await uncoveredCountries(countries, account, ctx);
+        if (uncovered.length > 0) {
+          zeroHit.push(
+            `GeoNames has no postal data for ${uncovered.join(', ')}; see geonames_list_reference topic postal_countries.`,
+          );
+        }
+      }
+      if (zeroHit.length === 0) {
+        const localAdvice = placeName === undefined ? '' : ` ${LOCAL_SPELLING_ZERO_HIT_ADVICE}`;
+        zeroHit.push(
+          mode === 'code'
+            ? `No postal code matched; check the spelling, or try mode place_name with the town name.${localAdvice}`
+            : `No postal code matched "${activePlaceName ?? ''}"; check the spelling of placeName.${localAdvice}`,
+        );
+      }
+      fragments.push(...zeroHit);
     }
     if (fragments.length > 0) ctx.enrich.notice(fragments.join(' '));
 
@@ -420,10 +567,10 @@ export const findPostalCodesTool = tool('geonames_find_postal_codes', {
       }
       lines.push(`| ${cells.join(' | ')} |`);
     }
-    if (result.mode === 'nearby' && result.postalCodes[0]?.countryCode === 'US') {
+    if (result.mode === 'nearby' && result.postalCodes[0]?.distanceInKm === 0) {
       lines.push(
         '',
-        "The first US row's coordinates are the query point itself (GeoNames resolves it from ZIP-code areas); the other rows are centroids.",
+        "The first row's coordinates match the query point (distance 0 — GeoNames resolves the containing postal area from polygons where available, such as US, CA, MX, and PR); any later rows are postal-code centroids.",
       );
     }
     if (result.nextOffset !== undefined) lines.push('', `Next page: offset ${result.nextOffset}.`);

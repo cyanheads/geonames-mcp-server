@@ -476,8 +476,8 @@ describe.each(CASES)('$name', (toolCase) => {
       ],
       ['a dropped stream', () => brokenStreamResponse(['{"geonames":'])],
       [
-        'a body over the 2 MiB ceiling',
-        () => textResponse(`{"pad":"${'x'.repeat(2 * 1024 * 1024 + 1)}"}`, 200, 'application/json'),
+        'a body over the 8 MiB ceiling',
+        () => textResponse(`{"pad":"${'x'.repeat(8 * 1024 * 1024 + 1)}"}`, 200, 'application/json'),
       ],
     ])('maps %s to upstream_unreadable with a retry hint', async (_label, respond) => {
       installService(routes(respond));
