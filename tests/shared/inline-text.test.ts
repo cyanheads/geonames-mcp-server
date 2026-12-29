@@ -590,11 +590,15 @@ describe.each<[string, (text: string) => string, Shape[]]>([
     return (times.at(-1) ?? 0) / Math.max(times[0] ?? 0, 0.001);
   }
 
-  it.each(shapes)('renders %s in time linear in its length across 64×', (_shape, build) => {
-    expect(spanRatio(build, START)).toBeLessThan(256);
-  });
+  it.each(shapes)(
+    'renders %s in time linear in its length across 64×',
+    (_shape, build) => {
+      expect(spanRatio(build, START)).toBeLessThan(256);
+    },
+    0,
+  );
 
   it('renders a long digit run in time linear in its length from 5,000 to 320,000 characters', () => {
     expect(spanRatio((n) => `${'1'.repeat(n)}. x`, 5_000)).toBeLessThan(256);
-  });
+  }, 0);
 });
