@@ -1,6 +1,6 @@
 /**
  * @fileoverview GeoNamesService failure handling: every row of the design's status
- * table, the plain-fetch accept-list, unreadable and misshapen bodies, the 2 MiB byte
+ * table, the plain-fetch accept-list, unreadable and misshapen bodies, the 8 MiB byte
  * ceiling, and the guarantee that no account name reaches an error, its data, or a log.
  * @module tests/services/geonames-service.status.test
  */
@@ -427,8 +427,8 @@ describe('unexpected row shape (design decision 28)', () => {
   });
 });
 
-describe('byte ceiling (2 MiB)', () => {
-  const CEILING = 2 * 1024 * 1024;
+describe('byte ceiling (8 MiB)', () => {
+  const CEILING = 8 * 1024 * 1024;
 
   /** A valid empty search body padded to exactly `bytes` bytes. */
   const paddedBody = (bytes: number): string => {
@@ -436,7 +436,15 @@ describe('byte ceiling (2 MiB)', () => {
     return `${base.slice(0, -2)}${'x'.repeat(bytes - base.length)}"}`;
   };
 
-  it('accepts a body of exactly 2 MiB', async () => {
+  it('accepts a realistic 3.7 MiB search body and a body of exactly 8 MiB', async () => {
+    const largeSearchBody = paddedBody(3_869_841);
+    const { service: largeSvc } = searchService(() =>
+      textResponse(largeSearchBody, 200, 'application/json'),
+    );
+    await expect(
+      largeSvc.search(SEARCH, largeSvc.resolveAccount(undefined), makeContext()),
+    ).resolves.toEqual({ places: [], totalCount: 0 });
+
     const body = paddedBody(CEILING);
     expect(new TextEncoder().encode(body).byteLength).toBe(CEILING);
     const { service } = searchService(() => textResponse(body, 200, 'application/json'));
@@ -476,7 +484,7 @@ describe('byte ceiling (2 MiB)', () => {
     );
     expect(error.data?.reason).toBe('upstream_unreadable');
     expect(cancelled).toBe(true);
-    expect(pulled).toBeLessThan(20);
+    expect(pulled).toBeLessThanOrEqual(30);
   });
 });
 

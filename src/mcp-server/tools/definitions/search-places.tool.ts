@@ -20,6 +20,7 @@ import {
   isBlank,
   lowerCased,
   nameLanguageInput,
+  normalizeUpstreamQuery,
   offsetInput,
   USERNAME_ALIASES,
   unknownCountryCodes,
@@ -35,8 +36,8 @@ const MATCHES = ['name_required', 'any_field', 'exact_name', 'name_prefix'] as c
 /** GeoNames' free service pages no further than `startRow=5000` (status 25 beyond). */
 const MAX_OFFSET = 5000;
 
-/** Most places a call returns. GeoNames allows `maxRows=1000`; 100 keeps a page near 45 KB. */
-const MAX_LIMIT = 100;
+/** Most places a call returns, matching GeoNames' `maxRows=1000` ceiling. */
+const MAX_LIMIT = 1000;
 
 /** The search row as this tool returns it: the gazetteer fields minus nearby and country-id extras. */
 const toPlace = ({
@@ -146,7 +147,7 @@ function unscopedMessage(
 export const searchPlacesTool = tool('geonames_search_places', {
   title: 'Search GeoNames places',
   description:
-    'Search the GeoNames gazetteer of 13M+ places by name and filters: country, admin division by its GeoNames code (adminCode1 TX with countries US for Texas), feature class (P populated places, A admin divisions, T mountains and terrain, H water, S buildings and spots), feature code (PPLC capitals, ADM1 states, MT mountains, AIRP airports), population tier, and bounding box. Results carry the geonameId that geonames_get_place, geonames_get_hierarchy, and geonames_get_children take. The default match requires a query term in the place name while letting other terms match the country or admin names ("Berlin, Germany"). Costs 1 GeoNames credit per call.',
+    'Search the GeoNames gazetteer of 13M+ places by name and filters: country, admin division by its GeoNames code (adminCode1 TX with countries US for Texas), feature class (P populated places, A admin divisions, T mountains and terrain, H water, S buildings and spots), feature code (PPLC capitals, ADM1 states, MT mountains, AIRP airports), population tier, and bounding box. Results carry the geonameId that geonames_get_place, geonames_get_hierarchy, and geonames_get_children take. The default match requires a query term in the place name while letting other terms match the country or admin names ("Berlin, Germany"). Costs 1 GeoNames credit per call (2 when a zero-hit fallback retry runs for typographic quotes, modifier apostrophes, backticks, or non-English ampersands).',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: blankAsUnset(z.string().max(200).optional()).describe(
@@ -312,12 +313,12 @@ export const searchPlacesTool = tool('geonames_search_places', {
       .describe('The match mode, query, and filters as the server sent them to GeoNames.'),
     truncated: z.boolean().describe('True when more matching places remain past this page.'),
     shown: z.number().describe('Places returned on this page.'),
-    cap: z.number().describe('The limit applied: limit as given, or 100 when it asked for more.'),
+    cap: z.number().describe('The limit applied: limit as given, or 1,000 when it asked for more.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance: the longitude span of a boundingBox that crosses the 180° meridian, why nothing matched, or how to reach the next page (naming a limit held to 100), and which places on the page lie in countries that countries does not list.',
+        'Guidance: the longitude span of a boundingBox that crosses the 180° meridian, why nothing matched, or how to reach the next page (naming a limit held to 1,000), which places on the page lie in countries that countries does not list, and the recorded-elevation caveat under orderBy elevation.',
       ),
   },
   enrichmentTrailer: {
@@ -448,25 +449,34 @@ export const searchPlacesTool = tool('geonames_search_places', {
     const { adminCode1, adminCode2, adminCode3, adminCode4 } = input;
     const match: SearchMatch | undefined =
       query === undefined ? undefined : (input.match ?? 'name_required');
+    const normalizedQuery =
+      query === undefined
+        ? undefined
+        : normalizeUpstreamQuery(query, {
+            rewriteOperators: match === 'name_required' || match === 'any_field',
+          });
+    let activeQuery = normalizedQuery?.primary;
     /** The admin codes given, first level first, each as `adminCodeN CODE`. */
     const adminCodes = Object.entries({ adminCode1, adminCode2, adminCode3, adminCode4 }).flatMap(
       ([name, code]) => (code === undefined ? [] : [`${name} ${code}`]),
     );
     const limit = clampLimit(input.limit, MAX_LIMIT);
-    const effectiveQuery = [
-      query === undefined ? undefined : `${match} "${query}"`,
-      countries && `countries ${countries.join(',')}`,
-      ...adminCodes,
-      featureClasses && `featureClasses ${featureClasses.join(',')}`,
-      featureCodes && `featureCodes ${featureCodes.join(',')}`,
-      cities && `cities ${cities}`,
-      boundingBox &&
-        `boundingBox north ${boundingBox.north} south ${boundingBox.south} east ${boundingBox.east} west ${boundingBox.west}`,
-      orderBy && `orderBy ${orderBy}`,
-      nameLanguage && `nameLanguage ${nameLanguage}`,
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const formatEffectiveQuery = (sentQuery: string | undefined): string =>
+      [
+        sentQuery === undefined ? undefined : `${match} "${sentQuery}"`,
+        countries && `countries ${countries.join(',')}`,
+        ...adminCodes,
+        featureClasses && `featureClasses ${featureClasses.join(',')}`,
+        featureCodes && `featureCodes ${featureCodes.join(',')}`,
+        cities && `cities ${cities}`,
+        boundingBox &&
+          `boundingBox north ${boundingBox.north} south ${boundingBox.south} east ${boundingBox.east} west ${boundingBox.west}`,
+        orderBy && `orderBy ${orderBy}`,
+        nameLanguage && `nameLanguage ${nameLanguage}`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    let effectiveQuery = formatEffectiveQuery(activeQuery);
     ctx.enrich({ totalCount: 0, truncated: false, shown: 0, cap: limit.applied, effectiveQuery });
 
     if (input.match !== undefined && query === undefined) {
@@ -543,27 +553,40 @@ export const searchPlacesTool = tool('geonames_search_places', {
     }
 
     const service = getGeoNamesService();
-    const { places, totalCount } = await service.search(
-      {
-        limit: limit.applied,
-        offset: input.offset,
-        query,
-        match,
-        countries,
-        adminCode1,
-        adminCode2,
-        adminCode3,
-        adminCode4,
-        featureClasses,
-        featureCodes,
-        cities,
-        boundingBox,
-        orderBy,
-        nameLanguage,
-      },
-      service.resolveAccount(input.geonamesUsername),
+    const account = service.resolveAccount(input.geonamesUsername);
+    const baseParams = {
+      limit: limit.applied,
+      offset: input.offset,
+      match,
+      countries,
+      adminCode1,
+      adminCode2,
+      adminCode3,
+      adminCode4,
+      featureClasses,
+      featureCodes,
+      cities,
+      boundingBox,
+      orderBy,
+      nameLanguage,
+    };
+    let { places, totalCount } = await service.search(
+      { ...baseParams, query: activeQuery },
+      account,
       ctx,
     );
+    if (totalCount === 0 && normalizedQuery?.fallback !== undefined) {
+      const fallbackResult = await service.search(
+        { ...baseParams, query: normalizedQuery.fallback },
+        account,
+        ctx,
+      );
+      activeQuery = normalizedQuery.fallback;
+      effectiveQuery = formatEffectiveQuery(activeQuery);
+      ctx.enrich({ effectiveQuery });
+      places = fallbackResult.places;
+      totalCount = fallbackResult.totalCount;
+    }
 
     const shown = places.length;
     const next = input.offset + shown;
@@ -572,7 +595,7 @@ export const searchPlacesTool = tool('geonames_search_places', {
     const nextOffset = more && input.offset < MAX_OFFSET ? Math.min(next, MAX_OFFSET) : undefined;
     /**
      * The notice's fragments: a meridian crossing on every page, then clamp, continuation,
-     * and outside countries, or the zero-hit notice.
+     * outside countries, and the elevation-order caveat, or the zero-hit notice.
      */
     const fragments: string[] = [];
     if (boundingBox !== undefined && boundingBox.west > boundingBox.east) {
@@ -603,6 +626,16 @@ export const searchPlacesTool = tool('geonames_search_places', {
       'place',
     );
     if (unlisted !== undefined) fragments.push(unlisted);
+    if (
+      orderBy === 'elevation' &&
+      shown > 0 &&
+      totalCount > 1 &&
+      (shown < totalCount || places.some((place) => place.elevationInMeters === undefined))
+    ) {
+      fragments.push(
+        'GeoNames orders by recorded elevationInMeters (not SRTM3 DEM), so places without a recorded elevation are not ranked by height and higher places can appear later; read the full set and compare elevationInMeters, falling back to demElevationInMeters.',
+      );
+    }
     if (shown === 0) {
       fragments.push(
         totalCount > 0
@@ -610,7 +643,7 @@ export const searchPlacesTool = tool('geonames_search_places', {
           : [
               `No GeoNames place matched ${effectiveQuery}.`,
               match === 'exact_name' &&
-                `No place is named exactly "${query ?? ''}"; retry with match name_prefix or name_required.`,
+                `No place is named exactly "${activeQuery ?? ''}"; retry with match name_prefix or name_required.`,
               match === 'name_required' &&
                 'At least one query term must appear in the place name; retry with match any_field to also match country and admin names.',
               (featureCodes || featureClasses) &&

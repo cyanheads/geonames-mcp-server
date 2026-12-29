@@ -10,7 +10,6 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
-  blankAsUnset,
   citiesInput,
   clampLimit,
   featureClassesInput,
@@ -32,17 +31,17 @@ const TOOL_BUDGET_MS = 30_000;
 /** Ceiling on the ocean follow-up's ladder; it also gets no more than what the budget has left. */
 const OCEAN_BUDGET_MS = 10_000;
 
-/** The most nearby rows one call returns; a larger nearbyLimit is held to it. */
-const MAX_NEARBY = 50;
-
-/** The largest nearbyLimit accepted; anything above it fails validation as absurd. */
-const NEARBY_LIMIT_CEILING = 1000;
+/**
+ * The most nearby rows one call returns; a larger nearbyLimit is held to it. Leaves room
+ * for the one-row lookahead (`maxRows=500`, GeoNames' free-tier ceiling).
+ */
+const MAX_NEARBY = 499;
 
 /** GeoNames' free-tier ceiling on the nearby radius (status 24 beyond). */
 const MAX_RADIUS_KM = 300;
 
 /** Page size the full-page recipe asks geonames_search_places for: its per-call maximum. */
-const SEARCH_PAGE = 100;
+const SEARCH_PAGE = 1000;
 
 /** Mean Earth radius in km: the sphere the full-page recipe's box is drawn on. */
 const EARTH_RADIUS_KM = 6371;
@@ -126,14 +125,22 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
   input: z.object({
     lat: latInput,
     lng: lngInput,
-    nearbyLimit: blankAsUnset(
-      z.number().int().min(0).max(NEARBY_LIMIT_CEILING).default(5),
-    ).describe(
-      'How many nearest places or features to list, 0 to 1,000. This tool returns at most 50 per call: a larger nearbyLimit is held to 50, and the notice says so when more lie within the radius. Default 5. 0 skips the nearby lookup and its 3 or 4 credits.',
-    ),
-    radiusKm: blankAsUnset(z.number().positive().max(MAX_RADIUS_KM).default(20)).describe(
-      "Radius in kilometres for the nearby lookup, above 0 and at most 300 (GeoNames' free-tier limit). Default 20.",
-    ),
+    nearbyLimit: z
+      .number()
+      .int()
+      .min(0)
+      .default(5)
+      .describe(
+        'How many nearest places or features to list, at least 0. This tool returns at most 499 per call: a larger nearbyLimit is held to 499, and the notice says so when more lie within the radius. Default 5. 0 skips the nearby lookup and its 3 or 4 credits.',
+      ),
+    radiusKm: z
+      .number()
+      .positive()
+      .max(MAX_RADIUS_KM)
+      .default(20)
+      .describe(
+        "Radius in kilometres for the nearby lookup, above 0 and at most 300 (GeoNames' free-tier limit). Default 20.",
+      ),
     cities: citiesInput.describe(
       "Keep only nearby populated places with a population of at least 1,000 (cities1000), 5,000 (cities5000), or 15,000 (cities15000), plus seats of admin divisions: GeoNames' cities tiers. A city's sections (PPLX) with their own population pass too. Not combinable with featureClasses or featureCodes.",
     ),
@@ -143,12 +150,20 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
     featureCodes: featureCodesInput.describe(
       "List the nearest features with these GeoNames codes instead of populated places (MT mountain, PK peak, LK lake, AIRP airport), up to 20, as a list. Each code implies its class; with featureClasses too, the two lists intersect, so featureClasses must list exactly these codes' classes. geonames_list_reference topic feature_codes lists every code. Not combinable with cities.",
     ),
-    includeTimezone: blankAsUnset(z.boolean().default(false)).describe(
-      'Also return the timezone: IANA id, UTC offsets, local time, sunrise, and sunset (1 more credit). Default false.',
-    ),
-    coastalBufferKm: blankAsUnset(z.number().min(0).max(MAX_COASTAL_BUFFER_KM).default(0)).describe(
-      "When no country contains the point, match the nearest country within this many kilometres, 0 to 50. Default 0: exact containment only. Set it for a harbor, pier, or shoreline point, which can fall just outside a country's outline as GeoNames maps it and otherwise resolves to the sea; a match carries country.distanceInKm. The nearby and timezone lookups keep the exact point. No extra credit.",
-    ),
+    includeTimezone: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Also return the timezone: IANA id, UTC offsets, local time, sunrise, and sunset (1 more credit). Default false.',
+      ),
+    coastalBufferKm: z
+      .number()
+      .min(0)
+      .max(MAX_COASTAL_BUFFER_KM)
+      .default(0)
+      .describe(
+        "When no country contains the point, match the nearest country within this many kilometres, 0 to 50. Default 0: exact containment only. Set it for a harbor, pier, or shoreline point, which can fall just outside a country's outline as GeoNames maps it and otherwise resolves to the sea; a match carries country.distanceInKm. The nearby and timezone lookups keep the exact point. No extra credit.",
+      ),
     geonamesUsername: geonamesUsernameInput,
   }),
   inputAliases: USERNAME_ALIASES,
@@ -171,7 +186,7 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
       })
       .optional()
       .describe(
-        'The country containing the point, or with coastalBufferKm the nearest country within that distance (then distanceInKm is set); absent offshore and in unmapped areas.',
+        'The country containing the point, or with coastalBufferKm the nearest country within that distance (then distanceInKm is set); absent offshore, in border lakes, and in polar or unmapped areas.',
       ),
     adminLevels: z
       .array(
@@ -201,7 +216,7 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
           ),
       )
       .describe(
-        'Admin divisions containing the point, first level first; for a country matched within coastalBufferKm, the divisions of its part nearest the point. Empty offshore, and where GeoNames records no subdivision of the country.',
+        'Admin divisions containing the point, first level first; for a country matched within coastalBufferKm, the divisions of its part nearest the point. Empty offshore, where GeoNames records no subdivision for the country, or where the point lies outside all of them (such as in a lake).',
       ),
     ocean: z
       .object({
@@ -320,12 +335,12 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
     shown: z.number().describe('Nearby places or features returned.'),
     cap: z
       .number()
-      .describe('The nearbyLimit applied: nearbyLimit as given, or 50 when it asked for more.'),
+      .describe('The nearbyLimit applied: nearbyLimit as given, or 499 when it asked for more.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance when the point is offshore or unmapped, its country was matched within coastalBufferKm, nothing is nearby, more lie within the radius than nearby holds (naming a nearbyLimit held to 50, and past 50 the geonames_search_places call that lists the rest), or no IANA timezone covers it.',
+        'Guidance when the point is offshore, in a border lake, or in a polar or unmapped area, its country was matched within coastalBufferKm, GeoNames returned no admin division for its country at this point, nothing is nearby, more lie within the radius than nearby holds (naming a nearbyLimit held to 499, and past 499 the geonames_search_places call that lists the rest), or no IANA timezone covers it.',
       ),
   },
   enrichmentTrailer: { notice: { render: renderNotice } },
@@ -480,12 +495,18 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
         coastalBufferKm > 0
           ? `GeoNames has no country within ${coastalBufferKm} km of this point and no ocean for it`
           : 'GeoNames has no country or ocean for this point';
+      const alreadyQueriedLakes =
+        nearbyKind === 'features' &&
+        (featureCodes?.includes('LK') ||
+          (featureCodes === undefined && featureClasses?.includes('H')));
       fragments.push(
-        `${noCountry} (polar or unmapped area); geonames_search_places with a boundingBox around it can still find named features.`,
+        alreadyQueriedLakes
+          ? `${noCountry} (a lake shared by several countries, a polar area, or an unmapped area); call geonames_search_places with a boundingBox around it to find other named features.`
+          : `${noCountry} (a lake shared by several countries, a polar area, or an unmapped area); call geonames_reverse_geocode with featureCodes ["LK"] and nearbyLimit above 0 (without cities, raising radiusKm past 20 if none is returned) to list the nearest lakes, or call geonames_search_places with a boundingBox around it to find other named features.`,
       );
       if (coastalBufferKm === 0) {
         fragments.push(
-          `A shoreline point just outside a country's outline can land here too: set coastalBufferKm (up to ${MAX_COASTAL_BUFFER_KM}) to match the nearest country within that distance.`,
+          `A shoreline or lake point just outside a country's outline can land here too: set coastalBufferKm (up to ${MAX_COASTAL_BUFFER_KM}) to match the nearest country within that distance.`,
         );
       }
     } else if (subdivision.country?.distanceInKm !== undefined) {
@@ -493,6 +514,11 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
       const label = countryName === undefined ? countryCode : `${countryName} (${countryCode})`;
       fragments.push(
         `No country contains this point exactly; ${label} was matched ${distanceInKm} km away, within the ${coastalBufferKm} km coastal buffer.`,
+      );
+    }
+    if (subdivision?.country !== undefined && subdivision.adminLevels.length === 0) {
+      fragments.push(
+        "GeoNames returned no admin division at this point: it may record none for the country, or the point may lie outside all of them (as in a lake). Call geonames_get_children with the country's geonameId (from geonames_get_countries) to list any divisions it has.",
       );
     }
     const widen =
@@ -530,7 +556,7 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
         const args = { ...filter, boundingBox: radiusBox(lat, lng, radiusKm), limit: SEARCH_PAGE };
         fragments.push(
           `Only the nearest ${MAX_NEARBY} are listed, ${clamp.fragment === undefined ? 'the most one call returns, ' : ''}and more lie within ${radiusKm} km.`,
-          `To list them all, call geonames_search_places with ${JSON.stringify(args)}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 5,100 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within ${radiusKm} km of this point.`,
+          `To list them all, call geonames_search_places with ${JSON.stringify(args)}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 6,000 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within ${radiusKm} km of this point.`,
         );
       }
     }
@@ -574,7 +600,9 @@ export const reverseGeocodeTool = tool('geonames_reverse_geocode', {
     lines.push('', '### Admin divisions');
     if (result.adminLevels.length === 0) {
       lines.push(
-        country === undefined ? 'None: no country contains this point.' : 'None recorded.',
+        country === undefined
+          ? 'None: no country contains this point.'
+          : 'None returned at this point (the country may have none recorded, or the point may lie outside its divisions, as in a lake).',
       );
     } else {
       lines.push('| Level | Name | Code | geonameId | ISO 3166-2 |', '|:---|:---|:---|:---|:---|');

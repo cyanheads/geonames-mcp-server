@@ -259,7 +259,7 @@ describe('input normalization', () => {
     expect(getChildrenTool.description).not.toContain('Only admin divisions and populated places');
   });
 
-  it.each([0, -1, 1001, 1.5, 'many', true, { value: 5 }])(
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, 'many', true, { value: 5 }])(
     'rejects limit %j before any request',
     async (limit) => {
       const fetchFake = serve();
@@ -274,26 +274,42 @@ describe('input normalization', () => {
     expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
   });
 
-  it('accepts limit 1, 500, and 1000, applying at most 500', async () => {
+  it('accepts limit 1, 1000, and 1001, applying at most 1000', async () => {
     expect(page(await run({ geonameId: US, limit: 1 })).cap).toBe(1);
-    expect(page(await run({ geonameId: US, limit: 500 })).cap).toBe(500);
-    expect(page(await run({ geonameId: US, limit: 1000 })).cap).toBe(500);
+    expect(page(await run({ geonameId: US, limit: 1000 })).cap).toBe(1000);
+    expect(page(await run({ geonameId: US, limit: 1001 })).cap).toBe(1000);
   });
 
-  it('describes the 1,000 ceiling, the 500 cap, and the default', () => {
+  it('describes the 1,000 cap and the default with no upper ceiling', () => {
     expect(getChildrenTool.input.shape.limit.description).toBe(
-      'Maximum entries to return, 1 to 1,000. This tool returns at most 500 per call: a larger limit is held to 500, and the notice says so when more entries remain. Default 100.',
+      'Maximum entries to return, at least 1. This tool returns at most 1,000 per call: a larger limit is held to 1,000, and the notice says so when more entries remain. Default 100.',
     );
   });
 
-  it.each(['', '  ', null])(
-    'reads a blank or null limit and offset (%j) as unset',
-    async (blank) => {
-      const result = page(await run({ geonameId: US, limit: blank, offset: blank }));
-      expect(result.cap).toBe(100);
-      expect(result.children).toHaveLength(6);
-    },
-  );
+  it.each(['', null])('reads an empty or null limit and offset (%j) as unset', async (blank) => {
+    const result = page(await run({ geonameId: US, limit: blank, offset: blank }));
+    expect(result.cap).toBe(100);
+    expect(result.children).toHaveLength(6);
+  });
+
+  it('accepts canonical numeric strings on limit and offset and rejects whitespace or non-canonical forms', async () => {
+    expect(page(await run({ geonameId: US, limit: '2', offset: '1' }))).toMatchObject({
+      cap: 2,
+      shown: 2,
+    });
+    expect(page(await run({ geonameId: US, limit: ' 2 ', offset: ' 1 ' }))).toMatchObject({
+      cap: 2,
+      shown: 2,
+    });
+    for (const bad of [' ', '  ', '\t\n', '5.5', '05', '5 km', '1e3', '0x10', '-0', '1.50']) {
+      expect(errorOf(await run({ geonameId: US, limit: bad })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+      expect(errorOf(await run({ geonameId: US, offset: bad })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+    }
+  });
 
   it.each(['', ' \t '])('reads a blank nameContains (%j) as unset', async (blank) => {
     const result = page(await run({ geonameId: US, nameContains: blank }));
@@ -656,92 +672,102 @@ describe('paging', () => {
   });
 });
 
-describe('a limit above the 500 cap', () => {
+describe('a limit above the 1,000 cap', () => {
   const CLAMP = (requested: number) =>
-    `limit ${requested} was capped at 500, the most this tool returns per call.`;
+    `limit ${requested} was capped at 1000, the most this tool returns per call.`;
 
-  it.each([501, 1000])(
-    'holds limit %i to 500, returns cap 500, and names the clamp before the next offset',
+  it.each([1001, 1500])(
+    'holds limit %i to 1000, returns cap 1000, and names the clamp before the next offset',
     async (limit) => {
-      serve(childrenBody(853));
+      serve(childrenBody(1050));
       const result = await run({ geonameId: US, limit });
       const data = page(result);
-      expect(data.children).toHaveLength(500);
-      expect(data.children.at(-1)?.name).toBe('Child 500');
+      expect(data.children).toHaveLength(1000);
+      expect(data.children.at(-1)?.name).toBe('Child 1000');
       expect(data).toMatchObject({
-        cap: 500,
-        shown: 500,
-        totalCount: 853,
+        cap: 1000,
+        shown: 1000,
+        totalCount: 1050,
         truncated: true,
-        nextOffset: 500,
-        notice: `${CLAMP(limit)} 353 more children; call again with offset 500.`,
+        nextOffset: 1000,
+        notice: `${CLAMP(limit)} 50 more children; call again with offset 1000.`,
       });
       const text = allText(result);
       expect(text.slice(text.lastIndexOf('\n'))).toBe(
-        `\n> ${CLAMP(limit)} 353 more children; call again with offset 500.`,
+        `\n> ${CLAMP(limit)} 50 more children; call again with offset 1000.`,
       );
     },
   );
 
-  it('applies limit 500 as given, with no clamp fragment', async () => {
-    serve(childrenBody(853));
-    const result = page(await run({ geonameId: US, limit: 500 }));
-    expect(result).toMatchObject({ cap: 500, shown: 500, truncated: true });
-    expect(result.notice).toBe('353 more children; call again with offset 500.');
+  it('applies limit 1000 as given, with no clamp fragment', async () => {
+    serve(childrenBody(1050));
+    const result = page(await run({ geonameId: US, limit: 1000 }));
+    expect(result).toMatchObject({ cap: 1000, shown: 1000, truncated: true });
+    expect(result.notice).toBe('50 more children; call again with offset 1000.');
+  });
+
+  it('returns all 1,000 fetched children on one page, disclosing only the upstream fetch cap', async () => {
+    serve(childrenBody(1000, 1500));
+    const result = page(await run({ geonameId: US, limit: 1001 }));
+    expect(result).toMatchObject({ cap: 1000, shown: 1000, totalCount: 1000, truncated: false });
+    expect(result).not.toHaveProperty('nextOffset');
+    expect(result.notice).toBe(
+      "GeoNames lists 1,500 children but returns at most 1,000 per parent; narrow with geonames_search_places using featureCodes, the parent's country in countries, and its admin codes (adminLevels of geonames_get_place).",
+    );
   });
 
   it('walks a clamped list in two pages, the last with no clamp fragment', async () => {
-    serve(childrenBody(853));
-    const first = page(await run({ geonameId: US, limit: 1000 }));
-    const last = page(await run({ geonameId: US, limit: 1000, offset: first.nextOffset }));
-    expect(last.children).toHaveLength(353);
+    serve(childrenBody(1050));
+    const first = page(await run({ geonameId: US, limit: 1500 }));
+    const last = page(await run({ geonameId: US, limit: 1500, offset: first.nextOffset }));
+    expect(last.children).toHaveLength(50);
     expect([...first.children, ...last.children].map((child) => child.name)).toEqual(
-      Array.from({ length: 853 }, (_, index) => `Child ${index + 1}`),
+      Array.from({ length: 1050 }, (_, index) => `Child ${index + 1}`),
     );
-    expect(last).toMatchObject({ cap: 500, shown: 353, truncated: false });
+    expect(last).toMatchObject({ cap: 1000, shown: 50, truncated: false });
     expect(last).not.toHaveProperty('nextOffset');
     expect(last.notice).toBeUndefined();
   });
 
   it('says nothing of the clamp when every child fits', async () => {
     serve();
-    const result = await run({ geonameId: US, limit: 1000 });
-    expect(page(result)).toMatchObject({ cap: 500, shown: 6, truncated: false });
+    const result = await run({ geonameId: US, limit: 1500 });
+    expect(page(result)).toMatchObject({ cap: 1000, shown: 6, truncated: false });
     expect(page(result).notice).toBeUndefined();
     expect(allText(result)).not.toContain('capped');
   });
 
   it('says nothing of the clamp on a leaf, a no-match, or a past-the-end page', async () => {
     serve(EMPTY_GEONAMES_BODY);
-    const leaf = page(await run({ geonameId: US, limit: 1000 }));
+    const leaf = page(await run({ geonameId: US, limit: 1500 }));
     expect(leaf.notice).toBe(
       "This feature has no children in the administrative tree. Try hierarchy tourism or dependency, or search inside it with geonames_search_places: an admin division by its country in countries and its admin codes (adminLevels of geonames_get_place), which match exactly, and a place that is not a division with a boundingBox. If the admin-code search returns only the division itself, GeoNames files nothing else under that code: search the division's boundingBox (geonames_get_place) instead, which also takes in neighboring areas.",
     );
     serve(childrenBody(853));
-    const none = page(await run({ geonameId: US, nameContains: 'zzzqq', limit: 1000 }));
+    const none = page(await run({ geonameId: US, nameContains: 'zzzqq', limit: 1500 }));
     expect(none.notice).toBe(
       'No child name contains "zzzqq" among 853; call again without nameContains to browse them all.',
     );
-    const past = page(await run({ geonameId: US, limit: 1000, offset: 900 }));
+    const past = page(await run({ geonameId: US, limit: 1500, offset: 900 }));
     expect(past.notice).toBe(
       'offset 900 is past the last child (853); call again with a smaller offset.',
     );
-    for (const result of [leaf, none, past]) expect(result.cap).toBe(500);
+    for (const result of [leaf, none, past]) expect(result.cap).toBe(1000);
   });
 
   it('puts the clamp after the fallback fragment and ahead of the paging and fetch-cap fragments', async () => {
     serveTrees({
-      [`${UK} tourism`]: childrenBody(600, 1500),
-      [`${UK} administrative`]: childrenBody(600, 1500),
+      [`${UK} tourism`]: childrenBody(1050, 1500),
+      [`${UK} administrative`]: childrenBody(1050, 1500),
     });
-    const result = await run({ geonameId: UK, hierarchy: 'tourism', limit: 700 });
+    const result = await run({ geonameId: UK, hierarchy: 'tourism', limit: 1200 });
     expect(page(result)).toMatchObject({
       sameAsAdministrative: true,
-      cap: 500,
-      shown: 500,
-      nextOffset: 500,
+      cap: 1000,
+      shown: 1000,
+      nextOffset: 1000,
     });
-    const notice = `These are the same children as the administrative tree's. GeoNames answers with the administrative children when a feature has no tourism tree, so this feature most likely has none; a real tourism tree can also match its administrative children. ${CLAMP(700)} 100 more children; call again with offset 500. GeoNames lists 1,500 children but returns at most 1,000 per parent; narrow with geonames_search_places using featureCodes, the parent's country in countries, and its admin codes (adminLevels of geonames_get_place).`;
+    const notice = `These are the same children as the administrative tree's. GeoNames answers with the administrative children when a feature has no tourism tree, so this feature most likely has none; a real tourism tree can also match its administrative children. ${CLAMP(1200)} 50 more children; call again with offset 1000. GeoNames lists 1,500 children but returns at most 1,000 per parent; narrow with geonames_search_places using featureCodes, the parent's country in countries, and its admin codes (adminLevels of geonames_get_place).`;
     expect(page(result).notice).toBe(notice);
     const text = allText(result);
     expect(text.slice(text.lastIndexOf('\n'))).toBe(`\n> ${notice}`);
@@ -1332,13 +1358,13 @@ describe('enrichment on the production output path', () => {
   it.each([
     ['zero-result', EMPTY_GEONAMES_BODY, { totalCount: 0, shown: 0, truncated: false }],
     ['under-cap', CHILDREN_US_STATES_BODY, { totalCount: 6, shown: 6, truncated: false }],
-    ['clamped', childrenBody(853), { totalCount: 853, shown: 500, truncated: true }],
-  ])('writes cap 500 for limit 1000 on the %s page', async (_page, body, fields) => {
+    ['clamped', childrenBody(1050), { totalCount: 1050, shown: 1000, truncated: true }],
+  ])('writes cap 1000 for limit 1500 on the %s page', async (_page, body, fields) => {
     serve(body);
-    const result = await run({ geonameId: US, limit: 1000 });
+    const result = await run({ geonameId: US, limit: 1500 });
     expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toMatchObject({ ...fields, cap: 500 });
-    expect(allText(result)).toMatch(/\n\*\*cap:\*\* 500(\n|$)/);
+    expect(result.structuredContent).toMatchObject({ ...fields, cap: 1000 });
+    expect(allText(result)).toMatch(/\n\*\*cap:\*\* 1000(\n|$)/);
   });
 
   it.each([

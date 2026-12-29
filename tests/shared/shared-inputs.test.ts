@@ -29,8 +29,10 @@ import {
   nameContainsInput,
   nameLanguageInput,
   nameMatcher,
+  normalizeUpstreamQuery,
   offsetInput,
   paginate,
+  TYPOGRAPHIC_DASHES,
   USERNAME_ALIASES,
   USERNAME_LOG_FIELDS,
   unknownCountryCodes,
@@ -674,13 +676,16 @@ describe('nameContainsInput', () => {
 });
 
 describe('offsetInput', () => {
-  it('defaults an omitted or blank offset to 0, and accepts any non-negative integer', () => {
+  it('defaults an omitted offset to 0, accepts any non-negative safe integer, and rejects strings directly', () => {
     const offset = offsetInput();
     expect(ok(offset, undefined)).toBe(0);
-    expect(ok(offset, '')).toBe(0);
+    expect(ok(offset, 0)).toBe(0);
     expect(ok(offset, 12_345)).toBe(12_345);
     rejects(offset, -1);
     rejects(offset, 0.5);
+    rejects(offset, '');
+    rejects(offset, '  ');
+    rejects(offset, Number.MAX_SAFE_INTEGER + 1);
   });
 
   it('enforces an offset ceiling when given one', () => {
@@ -694,33 +699,56 @@ describe('offsetInput', () => {
 describe('clampedLimitInput and clampLimit', () => {
   const limit = clampedLimitInput(100, 10);
 
-  it('defaults an omitted or blank limit', () => {
+  it('defaults an omitted limit and rejects blank strings directly', () => {
     expect(ok(limit, undefined)).toBe(10);
-    expect(ok(limit, '')).toBe(10);
-    expect(ok(limit, '  ')).toBe(10);
+    rejects(limit, '');
+    rejects(limit, '  ');
   });
 
-  it.each([1, 100, 101, 1000])('accepts limit %s, past the cap up to 1,000', (value) => {
-    expect(ok(limit, value)).toBe(value);
-  });
+  it.each([1, 100, 101, 1000, 1001, 50_000, Number.MAX_SAFE_INTEGER])(
+    'accepts limit %s, past the cap with no upper ceiling',
+    (value) => {
+      expect(ok(limit, value)).toBe(value);
+    },
+  );
 
-  it.each([0, -1, 1001, 1.5, 'many', true, { value: 5 }])('rejects limit %j', (value) => {
+  it.each([
+    0,
+    -1,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    Number.POSITIVE_INFINITY,
+    'many',
+    true,
+    { value: 5 },
+  ])('rejects limit %j', (value) => {
     rejects(limit, value);
   });
 
-  it('advertises 1 to 1000 as an integer, whatever the cap', () => {
-    for (const cap of [50, 100, 700]) {
+  it('advertises integer >= 1 with no 1,000 ceiling, whatever the cap', () => {
+    for (const cap of [50, 499, 700, 1000]) {
       const { properties } = z.toJSONSchema(z.object({ limit: clampedLimitInput(cap, 10) }), {
         io: 'input',
         target: 'draft-2020-12',
       });
-      expect(properties?.limit).toMatchObject({ type: 'integer', minimum: 1, maximum: 1000 });
+      expect(properties?.limit).toMatchObject({
+        type: 'integer',
+        minimum: 1,
+        maximum: Number.MAX_SAFE_INTEGER,
+        default: 10,
+      });
     }
   });
 
-  it('names the 1,000 ceiling, the cap, the clamp, and the default', () => {
+  it('names the cap, the clamp, and the default, grouping thousands on the cap', () => {
     expect(limit.description).toBe(
-      'Maximum entries to return, 1 to 1,000. This tool returns at most 100 per call: a larger limit is held to 100, and the notice says so when more entries remain. Default 10.',
+      'Maximum entries to return, at least 1. This tool returns at most 100 per call: a larger limit is held to 100, and the notice says so when more entries remain. Default 10.',
+    );
+    expect(clampedLimitInput(499, 10).description).toBe(
+      'Maximum entries to return, at least 1. This tool returns at most 499 per call: a larger limit is held to 499, and the notice says so when more entries remain. Default 10.',
+    );
+    expect(clampedLimitInput(1000, 10).description).toBe(
+      'Maximum entries to return, at least 1. This tool returns at most 1,000 per call: a larger limit is held to 1,000, and the notice says so when more entries remain. Default 10.',
     );
   });
 
@@ -728,14 +756,16 @@ describe('clampedLimitInput and clampLimit', () => {
     [1, 100],
     [99, 100],
     [100, 100],
-    [50, 50],
+    [499, 499],
+    [1000, 1000],
   ])('applies %i under cap %i as given, with no fragment', (requested, cap) => {
     expect(clampLimit(requested, cap)).toEqual({ applied: requested });
   });
 
   it.each([
     [101, 100],
-    [1000, 100],
+    [500, 499],
+    [1001, 1000],
     [701, 700],
   ])('holds %i to cap %i and names both', (requested, cap) => {
     expect(clampLimit(requested, cap)).toEqual({
@@ -745,9 +775,9 @@ describe('clampedLimitInput and clampLimit', () => {
   });
 
   it('names the input it clamps', () => {
-    expect(clampLimit(80, 50, 'nearbyLimit')).toEqual({
-      applied: 50,
-      fragment: 'nearbyLimit 80 was capped at 50, the most this tool returns per call.',
+    expect(clampLimit(500, 499, 'nearbyLimit')).toEqual({
+      applied: 499,
+      fragment: 'nearbyLimit 500 was capped at 499, the most this tool returns per call.',
     });
   });
 });
@@ -820,6 +850,20 @@ describe('nameMatcher', () => {
     expect(matcherFor('½')(['1 2'])).toBe(true);
     expect(matcherFor('½')(['12'])).toBe(true);
     expect(matcherFor('½')(['3'])).toBe(false);
+  });
+
+  it('treats ʻ (U+02BB) and ʼ (U+02BC) as punctuation while keeping other modifier letters', () => {
+    expect(matcherFor('Haʻapai')(['Haapai', 'Ha‘apai'])).toBe(true);
+    expect(matcherFor('Haʻapai')(['Haapai'])).toBe(true);
+    expect(matcherFor('Haʻapai')(['Ha‘apai'])).toBe(true);
+    expect(matcherFor('Eua')(['ʻEua', 'Eua'])).toBe(true);
+    expect(matcherFor('Eua')(['ʻEua'])).toBe(true);
+    expect(matcherFor('ʻEua')(['Eua'])).toBe(true);
+    expect(matcherFor('Haʼapai')(['Haapai'])).toBe(true);
+    expect(matcherFor('Tʼóokmen')(["T'óokmen"])).toBe(true);
+    expect(nameMatcher('ʻ')).toBeUndefined();
+    expect(nameMatcher('ʼ')).toBeUndefined();
+    expect(nameMatcher('ʻʼ')).toBeUndefined();
   });
 });
 
@@ -1078,9 +1122,245 @@ describe('advertised input schemas', () => {
     },
   );
 
-  it('still collapses and trims the whitespace of a postal code, upper-casing it', () => {
+  it('still collapses and trims the whitespace of a postal code, upper-casing it and normalizing typographic dashes', () => {
     const postal = PROPERTIES.find(({ path }) => path === 'geonames_find_postal_codes.postalCode');
     expect(ok(postal?.field as z.ZodType, ' sw1a   1aa ')).toBe('SW1A 1AA');
     expect(ok(postal?.field as z.ZodType, 'k1a\t0b1')).toBe('K1A 0B1');
+    for (const dash of ['\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2212']) {
+      expect(ok(postal?.field as z.ZodType, `98101${dash}1234`)).toBe('98101-1234');
+    }
+    expect(postal?.property.pattern).toBe('^[A-Z0-9][A-Z0-9 -]{0,11}$');
+  });
+
+  it('preserves advertised JSON Schema types, bounds, and defaults on every unwrapped numeric and boolean input', () => {
+    const prop = (path: string) => PROPERTIES.find((entry) => entry.path === path)?.property;
+    for (const [toolName, defaultLimit] of [
+      ['geonames_search_places', 10],
+      ['geonames_find_postal_codes', 10],
+      ['geonames_get_children', 100],
+      ['geonames_get_countries', 50],
+      ['geonames_list_reference', 100],
+    ] as const) {
+      expect(prop(`${toolName}.limit`)).toMatchObject({
+        type: 'integer',
+        minimum: 1,
+        maximum: Number.MAX_SAFE_INTEGER,
+        default: defaultLimit,
+      });
+    }
+    expect(prop('geonames_reverse_geocode.nearbyLimit')).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+      default: 5,
+    });
+    for (const toolName of ['geonames_search_places', 'geonames_find_postal_codes'] as const) {
+      expect(prop(`${toolName}.offset`)).toMatchObject({
+        type: 'integer',
+        minimum: 0,
+        maximum: 5000,
+        default: 0,
+      });
+    }
+    for (const toolName of [
+      'geonames_get_children',
+      'geonames_get_countries',
+      'geonames_list_reference',
+    ] as const) {
+      expect(prop(`${toolName}.offset`)).toMatchObject({
+        type: 'integer',
+        minimum: 0,
+        maximum: Number.MAX_SAFE_INTEGER,
+        default: 0,
+      });
+    }
+    expect(prop('geonames_find_postal_codes.lat')).toMatchObject({
+      type: 'number',
+      minimum: -90,
+      maximum: 90,
+    });
+    expect(prop('geonames_find_postal_codes.lng')).toMatchObject({
+      type: 'number',
+      minimum: -180,
+      maximum: 180,
+    });
+    expect(prop('geonames_find_postal_codes.radiusKm')).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+      maximum: 30,
+      default: 10,
+    });
+    expect(prop('geonames_reverse_geocode.radiusKm')).toMatchObject({
+      type: 'number',
+      exclusiveMinimum: 0,
+      maximum: 300,
+      default: 20,
+    });
+    expect(prop('geonames_reverse_geocode.coastalBufferKm')).toMatchObject({
+      type: 'number',
+      minimum: 0,
+      maximum: 50,
+      default: 0,
+    });
+    expect(prop('geonames_reverse_geocode.includeTimezone')).toMatchObject({
+      type: 'boolean',
+      default: false,
+    });
+  });
+});
+
+describe('normalizeUpstreamQuery', () => {
+  it('Stage 1 maps curly/modifier apostrophes and typographic dashes unconditionally in both modes', () => {
+    for (const rewriteOperators of [false, true]) {
+      expect(normalizeUpstreamQuery('Coeur d’Alene', { rewriteOperators })).toEqual({
+        primary: "Coeur d'Alene",
+      });
+      expect(normalizeUpstreamQuery('Pu‘u ‛Ayn Hawaiʻi L´Aquila', { rewriteOperators })).toEqual({
+        primary: "Pu'u 'Ayn Hawai'i L'Aquila",
+      });
+      expect(
+        normalizeUpstreamQuery('A\u2010B\u2011C\u2012D\u2013E\u2014F\u2212G', { rewriteOperators }),
+      ).toEqual({
+        primary: 'A-B-C-D-E-F-G',
+      });
+    }
+    expect('98101–1234'.replace(TYPOGRAPHIC_DASHES, '-')).toBe('98101-1234');
+  });
+
+  it('Stage 2 rewrites ! / ; and & only when rewriteOperators is true, keeping Stage 1 if blank', () => {
+    expect(normalizeUpstreamQuery('Trinidad & Tobago', { rewriteOperators: true })).toEqual({
+      primary: 'Trinidad and Tobago',
+      fallback: 'Trinidad Tobago',
+    });
+    expect(normalizeUpstreamQuery('Loir & Cher', { rewriteOperators: true })).toEqual({
+      primary: 'Loir and Cher',
+      fallback: 'Loir Cher',
+    });
+    expect(normalizeUpstreamQuery('Biel/Bienne', { rewriteOperators: true })).toEqual({
+      primary: 'Biel Bienne',
+    });
+    expect(normalizeUpstreamQuery('Westward Ho!', { rewriteOperators: true })).toEqual({
+      primary: 'Westward Ho',
+    });
+    expect(normalizeUpstreamQuery('Paris; France', { rewriteOperators: true })).toEqual({
+      primary: 'Paris France',
+    });
+    expect(normalizeUpstreamQuery('!!!', { rewriteOperators: true })).toEqual({ primary: '!!!' });
+    expect(normalizeUpstreamQuery('/', { rewriteOperators: true })).toEqual({ primary: '/' });
+    expect(normalizeUpstreamQuery('&', { rewriteOperators: true })).toEqual({ primary: 'and' });
+
+    for (const literal of ['Trinidad & Tobago', 'Biel/Bienne', 'Westward Ho!', 'Paris; France']) {
+      expect(normalizeUpstreamQuery(literal, { rewriteOperators: false })).toEqual({
+        primary: literal,
+      });
+    }
+  });
+
+  it('keeps ʼ, backtick, and “ ” „ literal in primary and maps them only in fallback', () => {
+    expect(normalizeUpstreamQuery('Tʼóokmen Bikéyah', { rewriteOperators: true })).toEqual({
+      primary: 'Tʼóokmen Bikéyah',
+      fallback: "T'óokmen Bikéyah",
+    });
+    expect(normalizeUpstreamQuery('The Archbishop`s Palace', { rewriteOperators: true })).toEqual({
+      primary: 'The Archbishop`s Palace',
+      fallback: "The Archbishop's Palace",
+    });
+    expect(normalizeUpstreamQuery('“New York”', { rewriteOperators: false })).toEqual({
+      primary: '“New York”',
+      fallback: '"New York"',
+    });
+    expect(normalizeUpstreamQuery('„Širvintų“', { rewriteOperators: false })).toEqual({
+      primary: '„Širvintų“',
+      fallback: '"Širvintų"',
+    });
+    expect(normalizeUpstreamQuery('“New "York”', { rewriteOperators: true })).toEqual({
+      primary: '“New "York”',
+      fallback: '"New "York"',
+    });
+  });
+
+  it('combines Stage 1, Stage 2, and fallback cleanly without touching literal "and"', () => {
+    expect(normalizeUpstreamQuery('Coeur d’Alene & Co!', { rewriteOperators: true })).toEqual({
+      primary: "Coeur d'Alene and Co",
+      fallback: "Coeur d'Alene Co",
+    });
+    expect(normalizeUpstreamQuery('Trinidad and Tobago', { rewriteOperators: true })).toEqual({
+      primary: 'Trinidad and Tobago',
+    });
+    expect(normalizeUpstreamQuery('Loir & “Cher”', { rewriteOperators: true })).toEqual({
+      primary: 'Loir and “Cher”',
+      fallback: 'Loir "Cher"',
+    });
+  });
+});
+
+describe('query and matcher normalization cost', () => {
+  const fill = (unit: string, length: number) =>
+    unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+
+  type Shape = [name: string, build: (length: number) => string];
+
+  const SHAPES: Shape[] = [
+    ['line breaks interleaved', (n) => `${fill('§1 x', n)}\ny`],
+    ['spaces before CRLF line breaks', (n) => fill('  \r\n', n)],
+    ['apostrophes and dashes', (n) => fill('’–ʻ—', n)],
+    ['operators and spaces', (n) => fill(' & ! / ; ', n)],
+    ['fallback quotes and modifier letters', (n) => fill('“ʼ`„ʻ', n)],
+    ['dense spaces between operators', (n) => `a&${' '.repeat(n)}!b`],
+  ];
+
+  const START = 1_250;
+  const DOUBLINGS = 6;
+  const CEILING_MS = 250;
+  const TRIAL_CHARS = 320_000;
+
+  function cpuMsPerCall(fn: (text: string) => void, text: string): number {
+    const calls = Math.max(1, Math.ceil(TRIAL_CHARS / text.length));
+    let best = Number.POSITIVE_INFINITY;
+    for (let trial = 0; trial < 3; trial++) {
+      const start = process.threadCpuUsage();
+      for (let call = 0; call < calls; call++) fn(text);
+      const used = process.threadCpuUsage(start);
+      best = Math.min(best, (used.user + used.system) / 1000 / calls);
+    }
+    return best;
+  }
+
+  function spanRatio(fn: (text: string) => void, shape: (length: number) => string): number {
+    cpuMsPerCall(fn, shape(START));
+    const times: number[] = [];
+    for (let doubling = 0, length = START; doubling <= DOUBLINGS; doubling++, length *= 2) {
+      const ms = cpuMsPerCall(fn, shape(length));
+      expect(ms, `${length} characters`).toBeLessThan(CEILING_MS);
+      times.push(ms);
+    }
+    return (times.at(-1) ?? 0) / Math.max(times[0] ?? 0, 0.001);
+  }
+
+  describe.each<[string, (text: string) => void]>([
+    [
+      'normalizeUpstreamQuery (operators on)',
+      (text) => normalizeUpstreamQuery(text, { rewriteOperators: true }),
+    ],
+    [
+      'normalizeUpstreamQuery (operators off)',
+      (text) => normalizeUpstreamQuery(text, { rewriteOperators: false }),
+    ],
+    [
+      'nameMatcher',
+      (text) => {
+        const match = nameMatcher('x');
+        match?.([text]);
+        nameMatcher(text);
+      },
+    ],
+  ])('%s', (_label, fn) => {
+    it.each(SHAPES)(
+      'runs on %s in time linear in length across 64×',
+      (_shape, build) => {
+        expect(spanRatio(fn, build)).toBeLessThan(256);
+      },
+      0,
+    );
   });
 });

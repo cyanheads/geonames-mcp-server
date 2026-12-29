@@ -1,7 +1,7 @@
 /**
  * @fileoverview geonames_search_places: input normalization and blank-as-unset, the
  * request each match mode and filter sends, row mapping, paging and the 5,000-row cap, a
- * limit held to the 100 cap, rows outside the listed countries, every notice (raw in
+ * limit held to the 1,000 cap, rows outside the listed countries, every notice (raw in
  * structuredContent, escaped in the trailer), the tool's declared error contracts, the
  * required enrichment on the zero-result, under-cap, and clamped pages, and format()
  * parity with structuredContent.
@@ -122,9 +122,9 @@ const placeRows = (length: number, first: Record<string, unknown> = SEATTLE_ROW)
     geonameId: index + 1,
   }));
 
-/** The notice fragment for a limit held to the 100 cap. */
+/** The notice fragment for a limit held to the 1,000 cap. */
 const CLAMP = (requested: number) =>
-  `limit ${requested} was capped at 100, the most this tool returns per call.`;
+  `limit ${requested} was capped at 1000, the most this tool returns per call.`;
 
 afterEach(() => {
   getGeoNamesService().dispose();
@@ -522,7 +522,7 @@ describe('input normalization', () => {
     }
   });
 
-  it.each([[0], [1001], [-5], [2.5], ['many'], [true]])(
+  it.each([[0], [-5], [2.5], [Number.MAX_SAFE_INTEGER + 1], ['many'], [true]])(
     'rejects limit %j before any request',
     async (limit) => {
       const fetchFake = serve();
@@ -538,23 +538,26 @@ describe('input normalization', () => {
   it('accepts the limit and offset bounds and sends them as maxRows and startRow', async () => {
     const fetchFake = serve(SEARCH_UNDER_CAP_BODY);
     successOf<Page>(await run({ query: 'x', limit: 1, offset: 0 }));
-    successOf<Page>(await run({ query: 'x', limit: 100, offset: 5000 }));
+    successOf<Page>(await run({ query: 'x', limit: 1000, offset: 5000 }));
     expect(sent(fetchFake, 0).slice(-2)).toEqual([
       ['maxRows', '1'],
       ['startRow', '0'],
     ]);
     expect(sent(fetchFake, 1).slice(-2)).toEqual([
-      ['maxRows', '100'],
+      ['maxRows', '1000'],
       ['startRow', '5000'],
     ]);
   });
 
-  it.each(['', '  '])('reads a blank limit and offset (%j) as the defaults', async (blank) => {
-    const fetchFake = serve();
-    const result = successOf<Page>(await run({ query: 'x', limit: blank, offset: blank }));
-    expect(result.cap).toBe(10);
-    expect(sent(fetchFake)).toEqual([['q', 'x'], ['isNameRequired', 'true'], ...DEFAULT_PAGING]);
-  });
+  it.each(['', null])(
+    'reads an empty or null limit and offset (%j) as the defaults',
+    async (blank) => {
+      const fetchFake = serve();
+      const result = successOf<Page>(await run({ query: 'x', limit: blank, offset: blank }));
+      expect(result.cap).toBe(10);
+      expect(sent(fetchFake)).toEqual([['q', 'x'], ['isNameRequired', 'true'], ...DEFAULT_PAGING]);
+    },
+  );
 
   describe('bounding box', () => {
     const box = { north: 48, south: 47, east: -122, west: -123 };
@@ -813,15 +816,15 @@ describe('input normalization', () => {
 
       it('joins the crossing, clamp, paging, and outside-countries fragments in one notice, the crossing first', async () => {
         const tongaRow = { ...SEATTLE_ROW, countryCode: 'TO', countryName: 'Tonga' };
-        serve({ totalResultsCount: 542, geonames: placeRows(100, tongaRow) });
-        const result = await run({ countries: ['FJ', 'US'], boundingBox: RU, limit: 200 });
+        serve({ totalResultsCount: 1542, geonames: placeRows(1000, tongaRow) });
+        const result = await run({ countries: ['FJ', 'US'], boundingBox: RU, limit: 1200 });
         const notice = [
           CROSSING(19.25, -169.05, 171.7, 188.3),
-          CLAMP(200),
-          '442 more places; call again with offset 100.',
+          CLAMP(1200),
+          '542 more places; call again with offset 1000.',
           "This page also holds places in TO, which countries does not list: GeoNames returns the territories it files under a listed country, and each place's countryCode names its own country.",
         ].join(' ');
-        expect(successOf<Page>(result)).toMatchObject({ cap: 100, truncated: true, notice });
+        expect(successOf<Page>(result)).toMatchObject({ cap: 1000, truncated: true, notice });
         const quoted = allText(result)
           .split('\n')
           .filter((line) => line.startsWith('>'));
@@ -887,6 +890,121 @@ describe('input normalization', () => {
       expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
       expect(JSON.stringify(error)).toContain(
         'boundingBox.west: Missing bound: give all four bounds as numbers, or omit boundingBox to search without a box',
+      );
+    });
+
+    it('keeps blankAsUnset and repairs stringified objects and canonical string bounds', async () => {
+      for (const unset of [
+        '',
+        '  ',
+        {},
+        { north: '', south: '', east: '', west: '' },
+        { north: ' ', south: undefined, east: null, west: '' },
+      ]) {
+        const fetchFake = serve();
+        successOf<Page>(await run({ query: 'x', boundingBox: unset }));
+        expect(sent(fetchFake).some(([name]) => name === 'north')).toBe(false);
+      }
+
+      for (const valid of [
+        { north: '48', south: '47', east: '-122', west: '-123' },
+        { north: ' 48.5 ', south: '47.1', east: '-122.1', west: '-123.5' },
+        { north: 48, south: '47', east: -122, west: '-123' },
+        '{"north":48,"south":47,"east":-122,"west":-123}',
+      ]) {
+        const fetchFake = serve();
+        successOf<Page>(await run({ query: 'x', boundingBox: valid }));
+        expect(sent(fetchFake).some(([name]) => name === 'north')).toBe(true);
+      }
+
+      for (const invalid of [
+        { north: '48', south: '', east: '-122', west: '-123' },
+        { north: 48, south: '  ', east: -122, west: -123 },
+      ]) {
+        const error = errorOf(await run({ boundingBox: invalid }));
+        expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+        expect(JSON.stringify(error)).toContain('Blank bound');
+      }
+
+      for (const nonCanonical of [
+        { north: '1e1', south: 0, east: 1, west: 0 },
+        { north: '08', south: 0, east: 1, west: 0 },
+      ]) {
+        expect(errorOf(await run({ boundingBox: nonCanonical })).code).toBe(
+          JsonRpcErrorCode.InvalidParams,
+        );
+      }
+    });
+  });
+
+  describe('stringified numeric inputs and 1,000-row cap without ceiling', () => {
+    it('accepts canonical numeric strings, empty string, and null on limit and offset', async () => {
+      const fetchFake = serve();
+      expect(successOf<Page>(await run({ query: 'Seattle', limit: '5', offset: '2' })).cap).toBe(5);
+      expect(sent(fetchFake).slice(-2)).toEqual([
+        ['maxRows', '5'],
+        ['startRow', '2'],
+      ]);
+      const padded = serve();
+      expect(
+        successOf<Page>(await run({ query: 'Seattle', limit: ' 5 ', offset: ' 2 ' })).cap,
+      ).toBe(5);
+      expect(sent(padded).slice(-2)).toEqual([
+        ['maxRows', '5'],
+        ['startRow', '2'],
+      ]);
+      for (const unset of ['', null]) {
+        const unsetFake = serve();
+        expect(
+          successOf<Page>(await run({ query: 'Seattle', limit: unset, offset: unset })).cap,
+        ).toBe(10);
+        expect(sent(unsetFake).slice(-2)).toEqual([
+          ['maxRows', '10'],
+          ['startRow', '0'],
+        ]);
+      }
+    });
+
+    it.each([' ', '  ', '\t\n', '5.5', '05', '5 km', '1e3', '0x10', '-0', '1.50'])(
+      'rejects non-canonical or whitespace-only string %j on limit and offset',
+      async (bad) => {
+        const fetchFake = serve();
+        expect(errorOf(await run({ query: 'Seattle', limit: bad })).code).toBe(
+          JsonRpcErrorCode.InvalidParams,
+        );
+        expect(errorOf(await run({ query: 'Seattle', offset: bad })).code).toBe(
+          JsonRpcErrorCode.InvalidParams,
+        );
+        expect(fetchFake).not.toHaveBeenCalled();
+      },
+    );
+
+    it('accepts limit 1000 natively and clamps limit 1001 to 1000 while rejecting non-safe integers', async () => {
+      const fetchAtCap = serve({ totalResultsCount: 1500, geonames: placeRows(1000) });
+      const atCap = successOf<Page>(await run({ query: 'x', limit: 1000 }));
+      expect(sent(fetchAtCap)).toContainEqual(['maxRows', '1000']);
+      expect(atCap).toMatchObject({
+        cap: 1000,
+        shown: 1000,
+        truncated: true,
+        nextOffset: 1000,
+        notice: '500 more places; call again with offset 1000.',
+      });
+
+      const fetchClamped = serve({ totalResultsCount: 1500, geonames: placeRows(1000) });
+      const clamped = successOf<Page>(await run({ query: 'x', limit: 1001 }));
+      expect(sent(fetchClamped)).toContainEqual(['maxRows', '1000']);
+      expect(clamped).toMatchObject({
+        cap: 1000,
+        shown: 1000,
+        truncated: true,
+        nextOffset: 1000,
+        notice:
+          'limit 1001 was capped at 1000, the most this tool returns per call. 500 more places; call again with offset 1000.',
+      });
+
+      expect(errorOf(await run({ query: 'x', limit: Number.MAX_SAFE_INTEGER + 1 })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
       );
     });
   });
@@ -2045,67 +2163,68 @@ describe('paging', () => {
   });
 });
 
-describe('a limit above the 100 cap', () => {
+describe('a limit above the 1,000 cap', () => {
   const maxRows = (fetchFake: ReturnType<typeof serve>) =>
     sent(fetchFake).filter(([name]) => name === 'maxRows');
 
-  it.each([101, 200, 1000])(
-    'sends limit %i as maxRows 100, returns cap 100, and names the clamp before the next offset',
+  it.each([1001, 1200, 5000])(
+    'sends limit %i as maxRows 1000, returns cap 1000, and names the clamp before the next offset',
     async (limit) => {
-      const fetchFake = serve({ totalResultsCount: 542, geonames: placeRows(100) });
+      const fetchFake = serve({ totalResultsCount: 1542, geonames: placeRows(1000) });
       const result = await run({ query: 'x', limit });
-      expect(maxRows(fetchFake)).toEqual([['maxRows', '100']]);
+      expect(maxRows(fetchFake)).toEqual([['maxRows', '1000']]);
       expect(successOf<Page>(result)).toMatchObject({
-        cap: 100,
-        shown: 100,
+        cap: 1000,
+        shown: 1000,
         truncated: true,
-        nextOffset: 100,
-        notice: `${CLAMP(limit)} 442 more places; call again with offset 100.`,
+        nextOffset: 1000,
+        notice: `${CLAMP(limit)} 542 more places; call again with offset 1000.`,
       });
       expect(allText(result).split('\n')).toContain(
-        `> ${CLAMP(limit)} 442 more places; call again with offset 100.`,
+        `> ${CLAMP(limit)} 542 more places; call again with offset 1000.`,
       );
     },
   );
 
-  it('applies limit 100 as given, with no clamp fragment', async () => {
-    const fetchFake = serve({ totalResultsCount: 542, geonames: placeRows(100) });
-    const result = successOf<Page>(await run({ query: 'x', limit: 100 }));
-    expect(maxRows(fetchFake)).toEqual([['maxRows', '100']]);
-    expect(result).toMatchObject({ cap: 100, truncated: true });
-    expect(result.notice).toBe('442 more places; call again with offset 100.');
+  it('applies limit 1000 as given, with no clamp fragment', async () => {
+    const fetchFake = serve({ totalResultsCount: 1542, geonames: placeRows(1000) });
+    const result = successOf<Page>(await run({ query: 'x', limit: 1000 }));
+    expect(maxRows(fetchFake)).toEqual([['maxRows', '1000']]);
+    expect(result).toMatchObject({ cap: 1000, truncated: true });
+    expect(result.notice).toBe('542 more places; call again with offset 1000.');
   });
 
   it('names the clamp before the offset-5000 continuation and before the paging cap', async () => {
-    serve({ totalResultsCount: 9000, geonames: placeRows(100) });
-    const overlapping = successOf<Page>(await run({ query: 'x', limit: 200, offset: 4950 }));
-    expect(overlapping).toMatchObject({ cap: 100, nextOffset: 5000 });
+    serve({ totalResultsCount: 9000, geonames: placeRows(1000) });
+    const overlapping = successOf<Page>(await run({ query: 'x', limit: 1200, offset: 4500 }));
+    expect(overlapping).toMatchObject({ cap: 1000, nextOffset: 5000 });
     expect(overlapping.notice).toBe(
-      `${CLAMP(200)} 3,950 more places; call again with offset 5000, the last offset GeoNames' free service accepts (its first 50 rows repeat this page).`,
+      `${CLAMP(1200)} 3,500 more places; call again with offset 5000, the last offset GeoNames' free service accepts (its first 500 rows repeat this page).`,
     );
-    const last = successOf<Page>(await run({ query: 'x', limit: 200, offset: 5000 }));
+    const last = successOf<Page>(await run({ query: 'x', limit: 1200, offset: 5000 }));
     expect(last).not.toHaveProperty('nextOffset');
+    expect(last).toMatchObject({ cap: 1000, shown: 1000, truncated: true });
     expect(last.notice).toBe(
-      `${CLAMP(200)} GeoNames' free service accepts no offset past 5,000, so no later page is reachable; narrow with countries, featureCodes, or boundingBox to reach the rest.`,
+      `${CLAMP(1200)} GeoNames' free service accepts no offset past 5,000, so no later page is reachable; narrow with countries, featureCodes, or boundingBox to reach the rest.`,
     );
   });
 
   it('says nothing of the clamp when every row fits', async () => {
     const fetchFake = serve(SEARCH_UNDER_CAP_BODY);
-    const result = successOf<Page>(await run({ query: 'x', limit: 200 }));
-    expect(maxRows(fetchFake)).toEqual([['maxRows', '100']]);
-    expect(result).toMatchObject({ cap: 100, shown: 2, truncated: false });
+    const result = successOf<Page>(await run({ query: 'x', limit: 1200 }));
+    expect(maxRows(fetchFake)).toEqual([['maxRows', '1000']]);
+    expect(result).toMatchObject({ cap: 1000, shown: 2, truncated: false });
     expect(result.notice).toBeUndefined();
   });
 
   it('says nothing of the clamp on a zero-hit or past-the-end page', async () => {
     serve(EMPTY_GEONAMES_BODY);
-    const none = successOf<Page>(await run({ query: 'Atlantis', match: 'any_field', limit: 500 }));
-    expect(none).toMatchObject({ cap: 100, shown: 0 });
+    const none = successOf<Page>(await run({ query: 'Atlantis', match: 'any_field', limit: 1500 }));
+    expect(none).toMatchObject({ cap: 1000, shown: 0 });
     expect(none.notice).toBe('No GeoNames place matched any_field "Atlantis".');
     serve({ totalResultsCount: 542, geonames: [] });
-    const past = successOf<Page>(await run({ query: 'x', limit: 500, offset: 600 }));
-    expect(past).toMatchObject({ cap: 100, shown: 0 });
+    const past = successOf<Page>(await run({ query: 'x', limit: 1500, offset: 600 }));
+    expect(past).toMatchObject({ cap: 1000, shown: 0 });
     expect(past.notice).toBe(
       'offset 600 is past the last result (542); call again with a smaller offset.',
     );
@@ -2192,10 +2311,10 @@ describe('places outside the listed countries', () => {
   });
 
   it('joins the clamp, paging, and its own fragment in one notice, its own last', async () => {
-    serve({ totalResultsCount: 542, geonames: placeRows(100, IM_ROW) });
-    const result = await run({ query: 'x', countries: ['US', 'GB'], limit: 200 });
-    const notice = `${CLAMP(200)} 442 more places; call again with offset 100. ${OUTSIDE('IM')}`;
-    expect(successOf<Page>(result)).toMatchObject({ cap: 100, truncated: true, notice });
+    serve({ totalResultsCount: 1542, geonames: placeRows(1000, IM_ROW) });
+    const result = await run({ query: 'x', countries: ['US', 'GB'], limit: 1200 });
+    const notice = `${CLAMP(1200)} 542 more places; call again with offset 1000. ${OUTSIDE('IM')}`;
+    expect(successOf<Page>(result)).toMatchObject({ cap: 1000, truncated: true, notice });
     const quoted = allText(result)
       .split('\n')
       .filter((line) => line.startsWith('>'));
@@ -2398,19 +2517,19 @@ describe('enrichment on the production output path', () => {
     ['under-cap', SEARCH_UNDER_CAP_BODY, { totalCount: 2, shown: 2, truncated: false }],
     [
       'clamped',
-      { totalResultsCount: 542, geonames: placeRows(100) },
-      { totalCount: 542, shown: 100, truncated: true },
+      { totalResultsCount: 1542, geonames: placeRows(1000) },
+      { totalCount: 1542, shown: 1000, truncated: true },
     ],
-  ])('writes cap 100 for limit 250 on the %s page', async (_page, body, fields) => {
+  ])('writes cap 1000 for limit 1250 on the %s page', async (_page, body, fields) => {
     serve(body);
-    const result = await run({ query: 'x', limit: 250 });
+    const result = await run({ query: 'x', limit: 1250 });
     expect(result.isError).toBeUndefined();
     expect(result.structuredContent).toMatchObject({
       ...fields,
-      cap: 100,
+      cap: 1000,
       effectiveQuery: 'name_required "x"',
     });
-    expect(allText(result)).toContain('\n**cap:** 100\n');
+    expect(allText(result)).toContain('\n**cap:** 1000\n');
   });
 });
 
@@ -2556,5 +2675,394 @@ describe('format()', () => {
     expect(rendered).toContain('ISO WA');
     expect(rendered).toContain('AltName (code ALT)');
     expect(rendered).toContain('Next page: offset 10.');
+  });
+});
+
+describe('characterization: literal queries and silent elevation boundaries', () => {
+  it.each([
+    ['modifier apostrophe U+02BC', { query: 'Tʼóokmen Bikéyah' }, 'q', 'Tʼóokmen Bikéyah'],
+    [
+      'Ukrainian U+02BC',
+      { query: 'Обʼєднані Арабські Емірати' },
+      'q',
+      'Обʼєднані Арабські Емірати',
+    ],
+    ['backtick', { query: 'The Archbishop`s Palace' }, 'q', 'The Archbishop`s Palace'],
+    [
+      'name_prefix slash',
+      { query: 'Biel/Bienne', match: 'name_prefix' },
+      'name_startsWith',
+      'Biel/Bienne',
+    ],
+    [
+      'exact_name bang',
+      { query: 'Westward Ho!', match: 'exact_name' },
+      'name_equals',
+      'Westward Ho!',
+    ],
+  ])(
+    'sends %s verbatim on request 1 with no retry when upstream returns a match',
+    async (_label, input, param, expected) => {
+      const fetchFake = serve({ totalResultsCount: 1, geonames: [SEATTLE_ROW] });
+      const page = successOf<Page>(await run(input));
+      expect(fetchFake).toHaveBeenCalledTimes(1);
+      expect(requestedUrls(fetchFake)[0]?.searchParams.get(param)).toBe(expected);
+      expect(page.shown).toBe(1);
+      expect(page.notice).toBeUndefined();
+    },
+  );
+
+  it('keeps orderBy elevation silent on complete all-recorded single pages, 1-hit, 0-hit, and past-end empty pages', async () => {
+    const recordedA = { ...SEATTLE_ROW, geonameId: 1, elevation: 4392, srtm3: 4392 };
+    const recordedB = { ...PORTLAND_ROW, geonameId: 2, elevation: 3745, srtm3: 3745 };
+    serve({ totalResultsCount: 2, geonames: [recordedA, recordedB] });
+    const complete = successOf<Page>(
+      await run({ countries: ['US'], featureCodes: ['MT'], orderBy: 'elevation', limit: 5 }),
+    );
+    expect(complete.shown).toBe(2);
+    expect(complete.notice).toBeUndefined();
+
+    serve({ totalResultsCount: 1, geonames: [{ ...SEATTLE_ROW, srtm3: 4392 }] });
+    const oneHit = successOf<Page>(
+      await run({ query: 'Mount Rainier', match: 'exact_name', orderBy: 'elevation' }),
+    );
+    expect(oneHit.shown).toBe(1);
+    expect(oneHit.notice).toBeUndefined();
+
+    serve(EMPTY_GEONAMES_BODY);
+    const zeroHit = successOf<Page>(await run({ query: 'Atlantis', orderBy: 'elevation' }));
+    expect(zeroHit.notice).not.toContain('elevationInMeters');
+
+    serve({ totalResultsCount: 50, geonames: [] });
+    const pastEnd = successOf<Page>(
+      await run({ countries: ['PE'], orderBy: 'elevation', offset: 60 }),
+    );
+    expect(pastEnd.notice).toBe(
+      'offset 60 is past the last result (50); call again with a smaller offset.',
+    );
+  });
+});
+
+describe('orderBy elevation recorded-elevation caveat (#40)', () => {
+  const CAVEAT =
+    'GeoNames orders by recorded elevationInMeters (not SRTM3 DEM), so places without a recorded elevation are not ranked by height and higher places can appear later; read the full set and compare elevationInMeters, falling back to demElevationInMeters.';
+
+  it('fires on Peru cities15000 limit 5 even when every shown row has elevationInMeters', async () => {
+    const recorded = Array.from({ length: 5 }, (_, index) => ({
+      ...SEATTLE_ROW,
+      countryCode: 'PE',
+      geonameId: index + 1,
+      elevation: 3831 - index * 500,
+      srtm3: 3800 - index * 500,
+    }));
+    serve({ totalResultsCount: 140, geonames: recorded });
+    const result = await run({
+      countries: ['PE'],
+      cities: 'cities15000',
+      orderBy: 'elevation',
+      limit: 5,
+    });
+    const expected = `135 more places; call again with offset 5. ${CAVEAT}`;
+    const actualNotice = successOf<Page>(result).notice;
+    expect(actualNotice).toBe(expected);
+    expect(allText(result).split('\n')).toContain(`> ${expected}`);
+    expect(actualNotice).not.toMatch(/5,100|6,000/);
+  });
+
+  it('fires on limit 1 when more than one place matched', async () => {
+    serve({
+      totalResultsCount: 140,
+      geonames: [{ ...SEATTLE_ROW, countryCode: 'PE', elevation: 3831, srtm3: 3831 }],
+    });
+    const page = successOf<Page>(
+      await run({ countries: ['PE'], cities: 'cities15000', orderBy: 'elevation', limit: 1 }),
+    );
+    expect(page.notice).toBe(`139 more places; call again with offset 1. ${CAVEAT}`);
+  });
+
+  it('fires on a complete single page (Bolivia cities15000) when any row lacks elevationInMeters', async () => {
+    const unrecorded = Array.from({ length: 39 }, (_, index) => ({
+      ...SEATTLE_ROW,
+      countryCode: 'BO',
+      geonameId: index + 1,
+      srtm3: 3782,
+    }));
+    serve({ totalResultsCount: 39, geonames: unrecorded });
+    const page = successOf<Page>(
+      await run({ countries: ['BO'], cities: 'cities15000', orderBy: 'elevation', limit: 50 }),
+    );
+    expect(page).toMatchObject({ shown: 39, totalCount: 39, truncated: false, notice: CAVEAT });
+
+    serve({
+      totalResultsCount: 3,
+      geonames: [
+        { ...SEATTLE_ROW, countryCode: 'PE', geonameId: 1, elevation: 4000, srtm3: 4000 },
+        { ...SEATTLE_ROW, countryCode: 'PE', geonameId: 2, elevation: 3000, srtm3: 3000 },
+        { ...SEATTLE_ROW, countryCode: 'PE', geonameId: 3, srtm3: 5022 },
+      ],
+    });
+    const mixed = successOf<Page>(
+      await run({ countries: ['PE'], orderBy: 'elevation', limit: 10 }),
+    );
+    expect(mixed).toMatchObject({ shown: 3, totalCount: 3, truncated: false, notice: CAVEAT });
+  });
+
+  it('fires on a non-empty offset > 0 page under orderBy elevation (both mid-walk and final page)', async () => {
+    serve({
+      totalResultsCount: 10,
+      geonames: [
+        { ...SEATTLE_ROW, countryCode: 'PE', geonameId: 6, elevation: 1200 },
+        { ...SEATTLE_ROW, countryCode: 'PE', geonameId: 7, elevation: 1100 },
+      ],
+    });
+    const mid = successOf<Page>(
+      await run({ countries: ['PE'], orderBy: 'elevation', limit: 5, offset: 5 }),
+    );
+    expect(mid.notice).toBe(`3 more places; call again with offset 7. ${CAVEAT}`);
+
+    const last = successOf<Page>(
+      await run({ countries: ['PE'], orderBy: 'elevation', limit: 5, offset: 8 }),
+    );
+    expect(last.notice).toBe(CAVEAT);
+  });
+
+  it('joins crossing, clamp, continuation, unlisted countries, and elevation caveat in canonical order', async () => {
+    const imRow = {
+      ...(SEARCH_DOUGLAS_GB_BODY.geonames[0] as Record<string, unknown>),
+      elevation: 621,
+    };
+    serve({ totalResultsCount: 1542, geonames: placeRows(1000, imRow) });
+    const result = await run({
+      countries: ['US', 'GB'],
+      boundingBox: { north: 60, south: -60, west: 170, east: -170 },
+      orderBy: 'elevation',
+      limit: 1200,
+    });
+    const expected = [
+      'boundingBox crosses the 180° meridian (west 170 is above east -170) and spans 20° of longitude; swap west and east to search the other 340° instead.',
+      CLAMP(1200),
+      '542 more places; call again with offset 1000.',
+      "This page also holds places in IM, which countries does not list: GeoNames returns the territories it files under a listed country, and each place's countryCode names its own country.",
+      CAVEAT,
+    ].join(' ');
+    expect(successOf<Page>(result).notice).toBe(expected);
+    expect(allText(result).split('\n')).toContain(`> ${expected}`);
+  });
+
+  it.each([undefined, 'relevance', 'population'] as const)(
+    'stays silent when orderBy is %j even with unrecorded elevations',
+    async (orderBy) => {
+      serve({
+        totalResultsCount: 2,
+        geonames: [
+          { ...SEATTLE_ROW, countryCode: 'BO' },
+          { ...PORTLAND_ROW, countryCode: 'BO' },
+        ],
+      });
+      const page = successOf<Page>(
+        await run({
+          countries: ['BO'],
+          ...(orderBy === undefined ? {} : { orderBy }),
+        }),
+      );
+      expect(page.notice).toBeUndefined();
+    },
+  );
+
+  it('documents the recorded-elevation caveat in enrichment.notice', () => {
+    expect(searchPlacesTool.enrichment?.notice.description).toContain('orderBy elevation');
+  });
+});
+
+describe('query normalization and zero-hit fallback (#42)', () => {
+  it.each([
+    ['right curly apostrophe', 'Coeur d’Alene', 'name_required', 'q', "Coeur d'Alene"],
+    ['right curly apostrophe L’Aquila', 'L’Aquila', 'name_required', 'q', "L'Aquila"],
+    ['Hawaiian okina U+02BB', 'Hawaiʻi', 'name_required', 'q', "Hawai'i"],
+    ['left curly apostrophe on name_prefix', 'Pu‘u', 'name_prefix', 'name_startsWith', "Pu'u"],
+    ['reversed single quote U+201B', '‛Ayn', 'any_field', 'q', "'Ayn"],
+    ['acute accent U+00B4', 'L´Aquila', 'name_required', 'q', "L'Aquila"],
+    ['en dash U+2013', 'Saint–Étienne', 'name_required', 'q', 'Saint-Étienne'],
+    [
+      'non-breaking hyphen U+2011 on exact_name',
+      'Stratford‑upon‑Avon',
+      'exact_name',
+      'name_equals',
+      'Stratford-upon-Avon',
+    ],
+    ['hyphen U+2010', 'A‐B', 'name_required', 'q', 'A-B'],
+    ['figure dash U+2012', 'A‒B', 'name_required', 'q', 'A-B'],
+    ['em dash U+2014', 'A—B', 'name_required', 'q', 'A-B'],
+    ['minus sign U+2212', 'A−B', 'name_required', 'q', 'A-B'],
+  ])(
+    'Stage 1 unconditionally normalizes %s in 1 request and echoes it in effectiveQuery',
+    async (_label, query, match, param, expected) => {
+      const fetchFake = serve(SEARCH_UNDER_CAP_BODY);
+      const result = await run({ query, match });
+      const page = successOf<Page>(result);
+      expect(fetchFake).toHaveBeenCalledTimes(1);
+      expect(requestedUrls(fetchFake)[0]?.searchParams.get(param)).toBe(expected);
+      expect(page.effectiveQuery).toBe(`${match} "${expected}"`);
+    },
+  );
+
+  it.each([
+    ['ampersand', 'Trinidad & Tobago', 'name_required', 'Trinidad and Tobago'],
+    ['ampersand tight', 'Trinidad&Tobago', 'any_field', 'Trinidad and Tobago'],
+    ['slash', 'Biel/Bienne', 'name_required', 'Biel Bienne'],
+    ['exclamation mark', 'Westward Ho!', 'name_required', 'Westward Ho'],
+    ['semicolon', 'Paris; France', 'name_required', 'Paris France'],
+    ['any_field slash + bang', 'Biel/Bienne!', 'any_field', 'Biel Bienne'],
+    ['curly apostrophe + & + !', 'Coeur d’Alene & Co!', 'name_required', "Coeur d'Alene and Co"],
+  ])(
+    'Stage 2 rewrites %s on %s in 1 request when primary matches',
+    async (_label, query, match, expected) => {
+      const fetchFake = serve(SEARCH_UNDER_CAP_BODY);
+      const page = successOf<Page>(await run({ query, match }));
+      expect(fetchFake).toHaveBeenCalledTimes(1);
+      expect(requestedUrls(fetchFake)[0]?.searchParams.get('q')).toBe(expected);
+      expect(page.effectiveQuery).toBe(`${match} "${expected}"`);
+    },
+  );
+
+  it.each(['!!!', '/', '; ! /'])(
+    'Stage 2 keeps Stage 1 text when operator rewriting of %j would leave blank',
+    async (query) => {
+      const fetchFake = serve(EMPTY_GEONAMES_BODY);
+      const page = successOf<Page>(await run({ query, match: 'name_required' }));
+      expect(fetchFake).toHaveBeenCalledTimes(1);
+      expect(requestedUrls(fetchFake)[0]?.searchParams.get('q')).toBe(query);
+      expect(page.effectiveQuery).toBe(`name_required "${query}"`);
+    },
+  );
+
+  it('never applies Stage 2 operator rewrites on exact_name or name_prefix while still running Stage 1', async () => {
+    const fetchExact = serve(SEARCH_UNDER_CAP_BODY);
+    const exact = successOf<Page>(
+      await run({ query: 'Stratford‑upon‑Avon & Co!', match: 'exact_name' }),
+    );
+    expect(fetchExact).toHaveBeenCalledTimes(1);
+    expect(requestedUrls(fetchExact)[0]?.searchParams.get('name_equals')).toBe(
+      'Stratford-upon-Avon & Co!',
+    );
+    expect(exact.effectiveQuery).toBe('exact_name "Stratford-upon-Avon & Co!"');
+
+    const fetchPrefix = serve(SEARCH_UNDER_CAP_BODY);
+    const prefix = successOf<Page>(
+      await run({ query: 'Biel/Bienne & Co!;', match: 'name_prefix' }),
+    );
+    expect(fetchPrefix).toHaveBeenCalledTimes(1);
+    expect(requestedUrls(fetchPrefix)[0]?.searchParams.get('name_startsWith')).toBe(
+      'Biel/Bienne & Co!;',
+    );
+    expect(prefix.effectiveQuery).toBe('name_prefix "Biel/Bienne & Co!;"');
+  });
+
+  it.each([
+    ['curly double quotes', '“New York”', 'name_required', '“New York”', '"New York"'],
+    ['mixed unbalanced quotes', '“New "York”', 'name_required', '“New "York”', '"New "York"'],
+    ['low/high double quotes', '„Berlin“', 'any_field', '„Berlin“', '"Berlin"'],
+    ['non-English ampersand', 'Loir & Cher', 'name_required', 'Loir and Cher', 'Loir Cher'],
+    ['modifier apostrophe miss', 'Обʼєднані', 'name_required', 'Обʼєднані', "Об'єднані"],
+    ['backtick miss', 'Missing`Name', 'name_required', 'Missing`Name', "Missing'Name"],
+    [
+      'curly apostrophe + & + ! fallback',
+      'Coeur d’Alene & Co!',
+      'name_required',
+      "Coeur d'Alene and Co",
+      "Coeur d'Alene Co",
+    ],
+  ])(
+    'retries once on 0 hits for %s (%j → %j → %j) and echoes the fallback in effectiveQuery',
+    async (_label, query, match, expectedPrimary, expectedFallback) => {
+      const fetchFake = installService({
+        searchJSON: (url) =>
+          jsonResponse(
+            url.searchParams.get('q') === expectedFallback
+              ? SEARCH_UNDER_CAP_BODY
+              : EMPTY_GEONAMES_BODY,
+          ),
+      });
+      const page = successOf<Page>(await run({ query, match }));
+      expect(fetchFake).toHaveBeenCalledTimes(2);
+      expect(requestedUrls(fetchFake).map((url) => url.searchParams.get('q'))).toEqual([
+        expectedPrimary,
+        expectedFallback,
+      ]);
+      expect(page.shown).toBe(2);
+      expect(page.effectiveQuery).toBe(`${match} "${expectedFallback}"`);
+    },
+  );
+
+  it('runs the 0-hit fallback consistently at offset > 0, and never falls back on a past-end literal match', async () => {
+    const fetchFallback = installService({
+      searchJSON: (url) =>
+        jsonResponse(
+          url.searchParams.get('q') === 'Loir Cher'
+            ? { totalResultsCount: 15, geonames: [SEATTLE_ROW] }
+            : EMPTY_GEONAMES_BODY,
+        ),
+    });
+    const paged = successOf<Page>(await run({ query: 'Loir & Cher', offset: 10 }));
+    expect(fetchFallback).toHaveBeenCalledTimes(2);
+    expect(
+      requestedUrls(fetchFallback).map((url) => [
+        url.searchParams.get('q'),
+        url.searchParams.get('startRow'),
+      ]),
+    ).toEqual([
+      ['Loir and Cher', '10'],
+      ['Loir Cher', '10'],
+    ]);
+    expect(paged.shown).toBe(1);
+    expect(paged.effectiveQuery).toBe('name_required "Loir Cher"');
+
+    const fetchPastEnd = serve({ totalResultsCount: 1, geonames: [] });
+    const pastEnd = successOf<Page>(await run({ query: 'Tʼóokmen Bikéyah', offset: 10 }));
+    expect(fetchPastEnd).toHaveBeenCalledTimes(1);
+    expect(pastEnd.effectiveQuery).toBe('name_required "Tʼóokmen Bikéyah"');
+    expect(pastEnd.notice).toBe(
+      'offset 10 is past the last result (1); call again with a smaller offset.',
+    );
+  });
+
+  it('stops at 2 requests when fallback also returns 0 hits and echoes the fallback in effectiveQuery and exact_name notice', async () => {
+    const fetchFake = serve(EMPTY_GEONAMES_BODY);
+    const page = successOf<Page>(await run({ query: '“Nowhere”', match: 'exact_name' }));
+    expect(fetchFake).toHaveBeenCalledTimes(2);
+    expect(requestedUrls(fetchFake).map((url) => url.searchParams.get('name_equals'))).toEqual([
+      '“Nowhere”',
+      '"Nowhere"',
+    ]);
+    expect(page.effectiveQuery).toBe('exact_name ""Nowhere""');
+    expect(page.notice).toBe(
+      'No GeoNames place matched exact_name ""Nowhere"". No place is named exactly ""Nowhere""; retry with match name_prefix or name_required.',
+    );
+  });
+
+  it('skips fallback when "&" alone would turn blank on space replacement', async () => {
+    const fetchFake = serve(EMPTY_GEONAMES_BODY);
+    const page = successOf<Page>(await run({ query: '&', match: 'name_required' }));
+    expect(fetchFake).toHaveBeenCalledTimes(1);
+    expect(requestedUrls(fetchFake)[0]?.searchParams.get('q')).toBe('and');
+    expect(page.effectiveQuery).toBe('name_required "and"');
+  });
+
+  it('combines rewritten query with orderBy elevation caveat cleanly', async () => {
+    const fetchFake = serve({
+      totalResultsCount: 10,
+      geonames: [{ ...SEATTLE_ROW, elevation: 667 }],
+    });
+    const page = successOf<Page>(
+      await run({ query: 'Coeur d’Alene', orderBy: 'elevation', limit: 1 }),
+    );
+    expect(fetchFake).toHaveBeenCalledTimes(1);
+    expect(page.effectiveQuery).toBe('name_required "Coeur d\'Alene" · orderBy elevation');
+    expect(page.notice).toContain('9 more places; call again with offset 1.');
+    expect(page.notice).toContain('GeoNames orders by recorded elevationInMeters');
+  });
+
+  it('documents the optional fallback retry credit in the tool description', () => {
+    expect(searchPlacesTool.description).toMatch(/fallback retry/i);
   });
 });

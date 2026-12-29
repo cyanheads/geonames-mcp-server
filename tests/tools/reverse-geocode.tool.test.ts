@@ -246,7 +246,7 @@ describe('input normalization', () => {
     }
   });
 
-  it.each([-1, 1001, 1.5, 'five', true, { rows: 5 }])(
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, 'five', true, { rows: 5 }])(
     'rejects nearbyLimit %j before any request',
     async (nearbyLimit) => {
       const fetchFake = serve();
@@ -257,29 +257,26 @@ describe('input normalization', () => {
     },
   );
 
-  it('accepts nearbyLimit 0 to 1,000, reporting the applied value, held to 50, as cap', async () => {
+  it('accepts nearbyLimit 0 and above, reporting the applied value, held to 499, as cap', async () => {
     serve();
     expect(page(await run({ ...PARIS, nearbyLimit: 0 })).cap).toBe(0);
     expect(page(await run({ ...PARIS, nearbyLimit: 1 })).cap).toBe(1);
-    expect(page(await run({ ...PARIS, nearbyLimit: 50 })).cap).toBe(50);
-    expect(page(await run({ ...PARIS, nearbyLimit: 51 })).cap).toBe(50);
-    expect(page(await run({ ...PARIS, nearbyLimit: 1000 })).cap).toBe(50);
+    expect(page(await run({ ...PARIS, nearbyLimit: 499 })).cap).toBe(499);
+    expect(page(await run({ ...PARIS, nearbyLimit: 500 })).cap).toBe(499);
+    expect(page(await run({ ...PARIS, nearbyLimit: 1001 })).cap).toBe(499);
   });
 
-  it('names the 1,000 ceiling, the 50 cap, the clamp, and the default in the nearbyLimit description', () => {
+  it('names the 499 cap, the clamp, and the default in the nearbyLimit description', () => {
     expect(reverseGeocodeTool.input.shape.nearbyLimit.description).toBe(
-      'How many nearest places or features to list, 0 to 1,000. This tool returns at most 50 per call: a larger nearbyLimit is held to 50, and the notice says so when more lie within the radius. Default 5. 0 skips the nearby lookup and its 3 or 4 credits.',
+      'How many nearest places or features to list, at least 0. This tool returns at most 499 per call: a larger nearbyLimit is held to 499, and the notice says so when more lie within the radius. Default 5. 0 skips the nearby lookup and its 3 or 4 credits.',
     );
   });
 
-  it.each(['', '  ', null])(
-    'reads a blank or null nearbyLimit (%j) as the default 5',
-    async (blank) => {
-      const fetchFake = serve();
-      expect(page(await run({ ...PARIS, nearbyLimit: blank })).cap).toBe(5);
-      expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '6']);
-    },
-  );
+  it.each(['', null])('reads an empty or null nearbyLimit (%j) as the default 5', async (blank) => {
+    const fetchFake = serve();
+    expect(page(await run({ ...PARIS, nearbyLimit: blank })).cap).toBe(5);
+    expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '6']);
+  });
 
   it.each([0, -1, 300.01, 301, 'wide', true])('rejects radiusKm %j', async (radiusKm) => {
     const error = errorOf(await run({ ...PARIS, radiusKm }));
@@ -295,20 +292,109 @@ describe('input normalization', () => {
     ]);
   });
 
-  it.each(['', '  ', null])(
-    'reads a blank or null radiusKm (%j) as the default 20',
-    async (blank) => {
-      const fetchFake = serve();
-      await run({ ...PARIS, radiusKm: blank });
-      expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['radius', '20']);
-    },
-  );
+  it.each(['', null])('reads an empty or null radiusKm (%j) as the default 20', async (blank) => {
+    const fetchFake = serve();
+    await run({ ...PARIS, radiusKm: blank });
+    expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['radius', '20']);
+  });
 
-  it.each(['', '  '])('reads a blank includeTimezone (%j) as false', async (blank) => {
+  it.each(['', null])('reads an empty or null includeTimezone (%j) as false', async (blank) => {
     const fetchFake = serve();
     const result = page(await run({ ...PARIS, includeTimezone: blank }));
     expect(result).not.toHaveProperty('timezone');
     expect(endpoints(fetchFake)).not.toContain('timezoneJSON');
+  });
+
+  describe('stringified numeric and boolean inputs and 499-row cap', () => {
+    it('accepts canonical numeric and boolean strings on optional inputs', async () => {
+      const fetchFake = serve();
+      const result = page(
+        await run({
+          lat: '48.8566',
+          lng: '2.3522',
+          nearbyLimit: ' 2 ',
+          radiusKm: '25.5',
+          includeTimezone: ' true ',
+          coastalBufferKm: '5.5',
+        }),
+      );
+      expect(result.cap).toBe(2);
+      expect(result.timezone).toBeDefined();
+      expect(sentTo(fetchFake, 'countrySubdivisionJSON')).toContainEqual(['radius', '5.5']);
+      expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['radius', '25.5']);
+      expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '3']);
+
+      const fetchFalse = serve();
+      const noTz = page(
+        await run({
+          ...PARIS,
+          nearbyLimit: '0',
+          includeTimezone: ' false ',
+          coastalBufferKm: '0',
+        }),
+      );
+      expect(noTz.cap).toBe(0);
+      expect(noTz.nearbyKind).toBe('none');
+      expect(noTz).not.toHaveProperty('timezone');
+      expect(endpoints(fetchFalse)).toEqual(['countrySubdivisionJSON']);
+    });
+
+    it.each([' ', '  ', '\t\n', '05', '5 km', '1e3', '0x10', '-0', '1.50'])(
+      'rejects whitespace-only or non-canonical numeric string %j on optional numeric inputs',
+      async (bad) => {
+        const fetchFake = serve();
+        for (const args of [
+          { ...PARIS, nearbyLimit: bad },
+          { ...PARIS, radiusKm: bad },
+          { ...PARIS, coastalBufferKm: bad },
+        ]) {
+          expect(errorOf(await run(args)).code).toBe(JsonRpcErrorCode.InvalidParams);
+        }
+        expect(fetchFake).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects float string "5.5" on integer nearbyLimit', async () => {
+      expect(errorOf(await run({ ...PARIS, nearbyLimit: '5.5' })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+    });
+
+    it.each([' ', '  ', 'TRUE', 'FALSE', 'True', '1', '0', 'yes', 'no', 0, 1])(
+      'rejects non-canonical boolean value %j on includeTimezone',
+      async (bad) => {
+        const fetchFake = serve();
+        expect(errorOf(await run({ ...PARIS, includeTimezone: bad })).code).toBe(
+          JsonRpcErrorCode.InvalidParams,
+        );
+        expect(fetchFake).not.toHaveBeenCalled();
+      },
+    );
+
+    it('accepts nearbyLimit 499 with maxRows=500 and clamps 500 and 1001 with 6,000-row search recipe', async () => {
+      const fetchAtCap = serve({ places: nearest(500) });
+      const atCap = page(await run({ ...PARIS, nearbyLimit: 499 }));
+      expect(sentTo(fetchAtCap, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '500']);
+      expect(atCap).toMatchObject({
+        cap: 499,
+        shown: 499,
+        truncated: true,
+        notice:
+          'Only the nearest 499 are listed, the most one call returns, and more lie within 20 km. To list them all, call geonames_search_places with {"featureClasses":["P"],"boundingBox":{"north":49.0383,"south":48.6749,"east":2.6284,"west":2.076},"limit":1000}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 6,000 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within 20 km of this point.',
+      });
+
+      for (const requested of [500, 1001]) {
+        const fetchClamped = serve({ places: nearest(500) });
+        const clamped = page(await run({ ...PARIS, nearbyLimit: requested }));
+        expect(sentTo(fetchClamped, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '500']);
+        expect(clamped).toMatchObject({
+          cap: 499,
+          shown: 499,
+          truncated: true,
+          notice: `nearbyLimit ${requested} was capped at 499, the most this tool returns per call. Only the nearest 499 are listed, and more lie within 20 km. To list them all, call geonames_search_places with {"featureClasses":["P"],"boundingBox":{"north":49.0383,"south":48.6749,"east":2.6284,"west":2.076},"limit":1000}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 6,000 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within 20 km of this point.`,
+        });
+      }
+    });
   });
 
   it.each(['', ' ', '\t'])('reads a blank cities (%j) as unset', async (blank) => {
@@ -424,7 +510,7 @@ describe('the upstream sequence', () => {
     ]);
   });
 
-  it.each([1, 50])(
+  it.each([1, 499])(
     'asks both nearby endpoints for one row past nearbyLimit %i',
     async (nearbyLimit) => {
       const fetchFake = serve();
@@ -441,14 +527,14 @@ describe('the upstream sequence', () => {
     },
   );
 
-  it.each([51, 80, 1000])(
-    'asks both nearby endpoints for 51 rows when nearbyLimit %i is held to 50',
+  it.each([500, 600, 1001])(
+    'asks both nearby endpoints for 500 rows when nearbyLimit %i is held to 499',
     async (nearbyLimit) => {
       const fetchFake = serve();
       await run({ ...PARIS, nearbyLimit });
       await run({ ...PARIS, nearbyLimit, featureCodes: 'MT' });
-      expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '51']);
-      expect(sentTo(fetchFake, 'findNearbyJSON')).toContainEqual(['maxRows', '51']);
+      expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '500']);
+      expect(sentTo(fetchFake, 'findNearbyJSON')).toContainEqual(['maxRows', '500']);
     },
   );
 
@@ -927,7 +1013,13 @@ describe('notices', () => {
     const result = page(await run({ lat: 89.9, lng: 0, nearbyLimit: 0 }));
     expect(result).not.toHaveProperty('ocean');
     expect(result).not.toHaveProperty('country');
-    expectInOrder(result.notice, ['no country or ocean', 'polar or unmapped', 'boundingBox']);
+    expectInOrder(result.notice, [
+      'no country or ocean',
+      'lake shared by several countries',
+      'polar area',
+      'unmapped area',
+      'boundingBox',
+    ]);
   });
 
   it('keeps hostile ocean text raw in structuredContent and inline, markdown-inert in the notice trailer', async () => {
@@ -994,7 +1086,7 @@ describe('notices', () => {
     expect(result).toMatchObject({ truncated: true, shown: 3, cap: 3 });
     expect(result.nearby.map((row) => row.geonameId)).toEqual(nearestIds(3));
     expect(result.notice).toBe(
-      'Only the nearest 3 are listed, and more lie within 12.5 km; raise nearbyLimit (max 50) to see them.',
+      'Only the nearest 3 are listed, and more lie within 12.5 km; raise nearbyLimit (max 499) to see them.',
     );
   });
 
@@ -1004,7 +1096,7 @@ describe('notices', () => {
     expect(result).toMatchObject({ nearbyKind: 'features', truncated: true, shown: 2, cap: 2 });
     expect(result.nearby.map((row) => row.geonameId)).toEqual(nearestIds(2));
     expect(result.notice).toBe(
-      'Only the nearest 2 are listed, and more lie within 20 km; raise nearbyLimit (max 50) to see them.',
+      'Only the nearest 2 are listed, and more lie within 20 km; raise nearbyLimit (max 499) to see them.',
     );
   });
 
@@ -1022,42 +1114,42 @@ describe('notices', () => {
     },
   );
 
-  it('at nearbyLimit 50 there is no raise clause: it is the most one call returns', async () => {
-    serve({ places: nearest(51) });
-    const result = page(await run({ ...PARIS, nearbyLimit: 50 }));
-    expect(result).toMatchObject({ truncated: true, shown: 50, cap: 50 });
-    expect(result.nearby).toHaveLength(50);
+  it('at nearbyLimit 499 there is no raise clause: it is the most one call returns', async () => {
+    serve({ places: nearest(500) });
+    const result = page(await run({ ...PARIS, nearbyLimit: 499 }));
+    expect(result).toMatchObject({ truncated: true, shown: 499, cap: 499 });
+    expect(result.nearby).toHaveLength(499);
     expect(result.notice).toBe(
-      'Only the nearest 50 are listed, the most one call returns, and more lie within 20 km. To list them all, call geonames_search_places with {"featureClasses":["P"],"boundingBox":{"north":49.0383,"south":48.6749,"east":2.6284,"west":2.076},"limit":100}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 5,100 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within 20 km of this point.',
+      'Only the nearest 499 are listed, the most one call returns, and more lie within 20 km. To list them all, call geonames_search_places with {"featureClasses":["P"],"boundingBox":{"north":49.0383,"south":48.6749,"east":2.6284,"west":2.076},"limit":1000}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 6,000 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within 20 km of this point.',
     );
   });
 
-  it('at nearbyLimit 50 with exactly 50 nearby, stays quiet', async () => {
-    serve({ places: nearest(50) });
-    const result = page(await run({ ...PARIS, nearbyLimit: 50 }));
-    expect(result).toMatchObject({ truncated: false, shown: 50, cap: 50 });
+  it('at nearbyLimit 499 with exactly 499 nearby, stays quiet', async () => {
+    serve({ places: nearest(499) });
+    const result = page(await run({ ...PARIS, nearbyLimit: 499 }));
+    expect(result).toMatchObject({ truncated: false, shown: 499, cap: 499 });
     expect(result).not.toHaveProperty('notice');
   });
 
-  describe('a nearbyLimit above the 50 cap', () => {
+  describe('a nearbyLimit above the 499 cap', () => {
     const CLAMP = (requested: number) =>
-      `nearbyLimit ${requested} was capped at 50, the most this tool returns per call.`;
+      `nearbyLimit ${requested} was capped at 499, the most this tool returns per call.`;
     const ROUTE = (radiusKm: number, args: string) =>
-      `Only the nearest 50 are listed, and more lie within ${radiusKm} km. To list them all, call geonames_search_places with ${args}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 5,100 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within ${radiusKm} km of this point.`;
+      `Only the nearest 499 are listed, and more lie within ${radiusKm} km. To list them all, call geonames_search_places with ${args}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 6,000 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within ${radiusKm} km of this point.`;
     const PARIS_20 =
-      '{"featureClasses":["P"],"boundingBox":{"north":49.0383,"south":48.6749,"east":2.6284,"west":2.076},"limit":100}';
+      '{"featureClasses":["P"],"boundingBox":{"north":49.0383,"south":48.6749,"east":2.6284,"west":2.076},"limit":1000}';
 
-    it.each([51, 80, 1000])(
+    it.each([500, 600, 1001])(
       'names the clamp of nearbyLimit %i ahead of the routing continuation on a full page',
       async (nearbyLimit) => {
-        const fetchFake = serve({ places: nearest(60) });
+        const fetchFake = serve({ places: nearest(500) });
         const result = await run({ ...PARIS, nearbyLimit });
         const notice = `${CLAMP(nearbyLimit)} ${ROUTE(20, PARIS_20)}`;
-        expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '51']);
-        expect(page(result)).toMatchObject({ truncated: true, shown: 50, cap: 50, notice });
-        expect(page(result).nearby.map((row) => row.geonameId)).toEqual(nearestIds(50));
+        expect(sentTo(fetchFake, 'findNearbyPlaceNameJSON')).toContainEqual(['maxRows', '500']);
+        expect(page(result)).toMatchObject({ truncated: true, shown: 499, cap: 499, notice });
+        expect(page(result).nearby.map((row) => row.geonameId)).toEqual(nearestIds(499));
         const text = allText(result);
-        expect(text.split('\n')).toContain('**cap:** 50');
+        expect(text.split('\n')).toContain('**cap:** 499');
         expect(text.slice(text.lastIndexOf('\n'))).toBe(
           `\n> ${notice.replaceAll('[', '\\[').replaceAll(']', '\\]')}`,
         );
@@ -1069,45 +1161,50 @@ describe('notices', () => {
     );
 
     it('names the clamp on a full features page the same way, with its own feature filter', async () => {
-      serve({ features: nearest(51) });
+      serve({ features: nearest(500) });
       const result = page(
-        await run({ ...PARIS, featureCodes: 'MT', nearbyLimit: 80, radiusKm: 7.5 }),
+        await run({ ...PARIS, featureCodes: 'MT', nearbyLimit: 600, radiusKm: 7.5 }),
       );
-      expect(result).toMatchObject({ nearbyKind: 'features', truncated: true, shown: 50, cap: 50 });
+      expect(result).toMatchObject({
+        nearbyKind: 'features',
+        truncated: true,
+        shown: 499,
+        cap: 499,
+      });
       expect(result.notice).toBe(
-        `${CLAMP(80)} ${ROUTE(7.5, '{"featureCodes":["MT"],"boundingBox":{"north":48.9248,"south":48.7884,"east":2.4558,"west":2.2486},"limit":100}')}`,
+        `${CLAMP(600)} ${ROUTE(7.5, '{"featureCodes":["MT"],"boundingBox":{"north":48.9248,"south":48.7884,"east":2.4558,"west":2.2486},"limit":1000}')}`,
       );
     });
 
-    it.each([50, 12])(
+    it.each([499, 12])(
       'says nothing of the clamp when every nearby row fits (%i within the radius)',
       async (total) => {
         serve({ places: nearest(total) });
-        const result = await run({ ...PARIS, nearbyLimit: 80 });
-        expect(page(result)).toMatchObject({ truncated: false, shown: total, cap: 50 });
+        const result = await run({ ...PARIS, nearbyLimit: 600 });
+        expect(page(result)).toMatchObject({ truncated: false, shown: total, cap: 499 });
         expect(page(result)).not.toHaveProperty('notice');
-        expect(allText(result).split('\n')).toContain('**cap:** 50');
+        expect(allText(result).split('\n')).toContain('**cap:** 499');
       },
     );
 
     it('says nothing of the clamp on a zero-nearby page', async () => {
       serve({ places: () => jsonResponse(EMPTY_GEONAMES_BODY) });
-      const result = await run({ ...PARIS, nearbyLimit: 80 });
-      expect(page(result)).toMatchObject({ nearby: [], truncated: false, shown: 0, cap: 50 });
+      const result = await run({ ...PARIS, nearbyLimit: 600 });
+      expect(page(result)).toMatchObject({ nearby: [], truncated: false, shown: 0, cap: 499 });
       expect(page(result).notice).toBe(
         'No populated place within 20 km; raise radiusKm (max 300).',
       );
-      expect(allText(result).split('\n')).toContain('**cap:** 50');
+      expect(allText(result).split('\n')).toContain('**cap:** 499');
     });
 
     it('joins the clamp after the place fragment, ahead of the continuation and the timezone', async () => {
-      serveOffshore({ places: nearest(51) });
-      const result = page(await run({ ...SEA, nearbyLimit: 80, includeTimezone: true }));
+      serveOffshore({ places: nearest(500) });
+      const result = page(await run({ ...SEA, nearbyLimit: 600, includeTimezone: true }));
       expectInOrder(result.notice, [
         'No country contains this point',
         'North Atlantic Ocean',
-        CLAMP(80),
-        'Only the nearest 50 are listed, and more lie within 20 km.',
+        CLAMP(600),
+        'Only the nearest 499 are listed, and more lie within 20 km.',
         'geonames_search_places',
         'No IANA timezone covers this point',
       ]);
@@ -1155,8 +1252,8 @@ describe('notices', () => {
         '{"featureClasses":["T"],"featureCodes":["MT"],',
       ],
     ])('names the filter of the call itself (%s)', async (_label, filter, lead) => {
-      serve({ places: nearest(51), features: nearest(51) });
-      const result = page(await run({ ...PARIS, ...filter, nearbyLimit: 50 }));
+      serve({ places: nearest(500), features: nearest(500) });
+      const result = page(await run({ ...PARIS, ...filter, nearbyLimit: 499 }));
       expect(result.notice).toContain(`call geonames_search_places with ${lead}"boundingBox":`);
     });
 
@@ -1172,9 +1269,9 @@ describe('notices', () => {
     ])(
       'prints a box at %f, %f (%f km) that encloses every point GeoNames can place inside the radius',
       async (lat, lng, radiusKm) => {
-        serve({ places: nearest(51) });
+        serve({ places: nearest(500) });
         const { boundingBox: box } = recipeOf(
-          page(await run({ lat, lng, radiusKm, nearbyLimit: 50 })).notice,
+          page(await run({ lat, lng, radiusKm, nearbyLimit: 499 })).notice,
         );
         if (box === undefined) throw new Error('no box printed');
         // GeoNames' distances run up to 0.47% under the haversine, so a row it places at radiusKm can sit 0.47% farther out; sampling at 0.5% past the radius holds the box to that.
@@ -1204,9 +1301,9 @@ describe('notices', () => {
     ])(
       'prints one box at %f, %f (%f km) whose west lies above east, enclosing the radius read across the 180° meridian',
       async (lat, lng, radiusKm) => {
-        serve({ places: nearest(51) });
+        serve({ places: nearest(500) });
         const { boundingBox: box } = recipeOf(
-          page(await run({ lat, lng, radiusKm, nearbyLimit: 50 })).notice,
+          page(await run({ lat, lng, radiusKm, nearbyLimit: 499 })).notice,
         );
         if (box === undefined) throw new Error('no box printed');
         // The same 0.5% past the radius as above, longitude read across the meridian.
@@ -1234,8 +1331,8 @@ describe('notices', () => {
     ])(
       'spans every longitude when the radius takes in %s, latitudes held to ±90',
       async (_label, lat, lng, box) => {
-        serve({ places: nearest(51) });
-        const result = page(await run({ lat, lng, nearbyLimit: 50 }));
+        serve({ places: nearest(500) });
+        const result = page(await run({ lat, lng, nearbyLimit: 499 }));
         expect(recipeOf(result.notice).boundingBox).toEqual(box);
       },
     );
@@ -1251,8 +1348,8 @@ describe('notices', () => {
     ])(
       'prints arguments geonames_search_places takes as they stand, sending the box (%s)',
       async (_label, point) => {
-        serve({ places: nearest(51), features: nearest(51) });
-        const recipe = recipeOf(page(await run({ ...point, nearbyLimit: 50 })).notice);
+        serve({ places: nearest(500), features: nearest(500) });
+        const recipe = recipeOf(page(await run({ ...point, nearbyLimit: 499 })).notice);
         const fetchFake = installService({ searchJSON: () => jsonResponse(SEARCH_BODY) });
         successOf(await runToolContract(searchPlacesTool, recipe as never));
         const sent = sentTo(fetchFake, 'searchJSON');
@@ -1261,7 +1358,7 @@ describe('notices', () => {
         for (const side of ['north', 'south', 'east', 'west'] as const) {
           expect(sent).toContainEqual([side, String(box[side])]);
         }
-        expect(sent).toContainEqual(['maxRows', '100']);
+        expect(sent).toContainEqual(['maxRows', '1000']);
       },
     );
 
@@ -1270,52 +1367,52 @@ describe('notices', () => {
         0,
         179.95,
         20,
-        '{"featureClasses":["P"],"boundingBox":{"north":0.1817,"south":-0.1817,"east":-179.8683,"west":179.7683},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":0.1817,"south":-0.1817,"east":-179.8683,"west":179.7683},"limit":1000}',
       ],
       [
         -17.8,
         -179.9,
         20,
-        '{"featureClasses":["P"],"boundingBox":{"north":-17.6183,"south":-17.9817,"east":-179.7092,"west":179.9092},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":-17.6183,"south":-17.9817,"east":-179.7092,"west":179.9092},"limit":1000}',
       ],
       [
         65,
         179.7,
         20,
-        '{"featureClasses":["P"],"boundingBox":{"north":65.1817,"south":64.8183,"east":-179.8701,"west":179.2701},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":65.1817,"south":64.8183,"east":-179.8701,"west":179.2701},"limit":1000}',
       ],
       [
         -17.8,
         179.9,
         100,
-        '{"featureClasses":["P"],"boundingBox":{"north":-16.8916,"south":-18.7084,"east":-179.146,"west":178.946},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":-16.8916,"south":-18.7084,"east":-179.146,"west":178.946},"limit":1000}',
       ],
       [
         -17.8,
         -179.9,
         100,
-        '{"featureClasses":["P"],"boundingBox":{"north":-16.8916,"south":-18.7084,"east":-178.946,"west":179.146},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":-16.8916,"south":-18.7084,"east":-178.946,"west":179.146},"limit":1000}',
       ],
       // Rounded before wrapping, these bounds would print as ±127.71459999999999.
       [
         86.6,
         179,
         300,
-        '{"featureClasses":["P"],"boundingBox":{"north":89.325,"south":83.875,"east":-127.7146,"west":125.7146},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":89.325,"south":83.875,"east":-127.7146,"west":125.7146},"limit":1000}',
       ],
       [
         86.6,
         -179,
         300,
-        '{"featureClasses":["P"],"boundingBox":{"north":89.325,"south":83.875,"east":-125.7146,"west":127.7146},"limit":100}',
+        '{"featureClasses":["P"],"boundingBox":{"north":89.325,"south":83.875,"east":-125.7146,"west":127.7146},"limit":1000}',
       ],
     ])(
       'prints the box around %f, %f (%f km) that crosses the 180° meridian in the single-box sentence',
       async (lat, lng, radiusKm, args) => {
-        serve({ places: nearest(51) });
-        const result = await run({ lat, lng, radiusKm, nearbyLimit: 50 });
-        const notice = `Only the nearest 50 are listed, the most one call returns, and more lie within ${radiusKm} km. To list them all, call geonames_search_places with ${args}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 5,100 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within ${radiusKm} km of this point.`;
-        expect(page(result)).toMatchObject({ truncated: true, shown: 50, cap: 50, notice });
+        serve({ places: nearest(500) });
+        const result = await run({ lat, lng, radiusKm, nearbyLimit: 499 });
+        const notice = `Only the nearest 499 are listed, the most one call returns, and more lie within ${radiusKm} km. To list them all, call geonames_search_places with ${args}: the box encloses the radius, but the search lists its rows in relevance order, not by distance, so read every page (the search reaches its first 6,000 rows; split a box whose totalCount runs past that) and keep the rows whose lat and lng lie within ${radiusKm} km of this point.`;
+        expect(page(result)).toMatchObject({ truncated: true, shown: 499, cap: 499, notice });
         const text = allText(result);
         expect(text.slice(text.lastIndexOf('\n'))).toBe(
           `\n> ${notice.replaceAll('[', '\\[').replaceAll(']', '\\]')}`,
@@ -1328,8 +1425,8 @@ describe('notices', () => {
     );
 
     it('prints the box a radius just short of the meridian still fits', async () => {
-      serve({ places: nearest(51) });
-      const result = page(await run({ lat: 0, lng: 179.8, radiusKm: 20, nearbyLimit: 50 }));
+      serve({ places: nearest(500) });
+      const result = page(await run({ lat: 0, lng: 179.8, radiusKm: 20, nearbyLimit: 499 }));
       expect(recipeOf(result.notice).boundingBox).toEqual({
         north: 0.1817,
         south: -0.1817,
@@ -1338,11 +1435,11 @@ describe('notices', () => {
       });
     });
 
-    it('keeps the raise clause below nearbyLimit 50, with no search route', async () => {
+    it('keeps the raise clause below nearbyLimit 499, with no search route', async () => {
       serve({ places: nearest(31) });
       const result = page(await run({ ...PARIS, nearbyLimit: 30 }));
       expect(result.notice).toBe(
-        'Only the nearest 30 are listed, and more lie within 20 km; raise nearbyLimit (max 50) to see them.',
+        'Only the nearest 30 are listed, and more lie within 20 km; raise nearbyLimit (max 499) to see them.',
       );
     });
   });
@@ -1438,7 +1535,7 @@ describe('notices', () => {
       'North Atlantic Ocean',
       'Only the nearest 2',
       'within 20 km',
-      'raise nearbyLimit (max 50)',
+      'raise nearbyLimit (max 499)',
     ]);
   });
 });
@@ -1495,7 +1592,6 @@ describe('coastal buffer', () => {
     ['omitted', {}],
     ['0', { coastalBufferKm: 0 }],
     ['blank', { coastalBufferKm: '' }],
-    ['whitespace', { coastalBufferKm: '  ' }],
     ['null', { coastalBufferKm: null }],
   ])(
     'sends no radius when coastalBufferKm is %s, and shares the unbuffered cache entry',
@@ -1632,7 +1728,9 @@ describe('coastal buffer', () => {
     const station = { lat: -77.846, lng: 166.676, nearbyLimit: 0 };
     expectInOrder(page(await run(station)).notice, [
       'no country or ocean',
-      'polar or unmapped',
+      'lake shared by several countries',
+      'polar area',
+      'unmapped area',
       'boundingBox',
       "just outside a country's outline",
       'coastalBufferKm (up to 50)',
@@ -1647,7 +1745,9 @@ describe('coastal buffer', () => {
     const result = page(await run({ lat: 89.9, lng: 0, coastalBufferKm: 10, nearbyLimit: 0 }));
     expectInOrder(result.notice, [
       'GeoNames has no country within 10 km of this point and no ocean for it',
-      'polar or unmapped',
+      'lake shared by several countries',
+      'polar area',
+      'unmapped area',
       'boundingBox',
     ]);
   });
@@ -2229,7 +2329,7 @@ describe('enrichment on the production output path', () => {
     serve({ places: nearest(3) });
     const result = await run({ ...PARIS, nearbyLimit: 2 });
     const notice =
-      'Only the nearest 2 are listed, and more lie within 20 km; raise nearbyLimit (max 50) to see them.';
+      'Only the nearest 2 are listed, and more lie within 20 km; raise nearbyLimit (max 499) to see them.';
     expect(result.structuredContent).toMatchObject({ truncated: true, shown: 2, cap: 2, notice });
     const lines = allText(result).split('\n');
     expect(lines).toContain('**truncated:** true');
@@ -2300,11 +2400,13 @@ describe('format()', () => {
     expect(rendered).toContain('- **Sunset:** Not available');
   });
 
-  it('says none recorded, not that no country contains the point, when a country has no admin levels', async () => {
+  it('says none returned at this point, not that no country contains the point, when a country has no admin levels', async () => {
     serve({ subdivision: () => jsonResponse({ countryCode: 'VA', countryName: 'Vatican City' }) });
     const rendered = textOf(await run({ lat: 41.9029, lng: 12.4534, nearbyLimit: 0 }));
     expect(rendered).toContain('**Country:** Vatican City (VA)');
-    expect(rendered).toContain('### Admin divisions\nNone recorded.');
+    expect(rendered).toContain(
+      '### Admin divisions\nNone returned at this point (the country may have none recorded, or the point may lie outside its divisions, as in a lake).',
+    );
     expect(rendered).not.toContain('no country contains this point');
   });
 
@@ -2557,5 +2659,166 @@ describe('declared error contracts', () => {
     const error = expectDeclaredError(reverseGeocodeTool, result, 'upstream_rejected_parameter');
     expect(error.message).toMatch(/^GeoNames rejected a parameter: invalid value for \S+$/);
     expect(wire(result)).not.toContain(CALLER_USERNAME);
+  });
+});
+
+describe('border lakes and empty admin levels (#44)', () => {
+  it('names border lakes, polar, and unmapped areas plus featureCodes ["LK"] with nearbyLimit > 0 when neither country nor ocean matches', async () => {
+    serveOffshore({ ocean: status(15, 'no ocean found') });
+    const result = page(await run({ lat: 46.45, lng: 6.6, nearbyLimit: 0 }));
+    expect(result).not.toHaveProperty('country');
+    expect(result).not.toHaveProperty('ocean');
+    expectInOrder(result.notice, [
+      'no country or ocean',
+      'lake shared by several countries',
+      'polar area',
+      'unmapped area',
+      'featureCodes ["LK"]',
+      'nearbyLimit above 0',
+      'radiusKm',
+      'boundingBox',
+      'coastalBufferKm (up to 50)',
+    ]);
+  });
+
+  it('keeps the lake/polar/unmapped causes and LK advice when coastalBufferKm > 0 still finds neither country nor ocean, without repeating set coastalBufferKm', async () => {
+    serveOffshore({ ocean: status(15, 'no ocean found') });
+    const result = page(
+      await run({ lat: -77.85, lng: 166.67, coastalBufferKm: 10, nearbyLimit: 0 }),
+    );
+    expectInOrder(result.notice, [
+      'no country within 10 km',
+      'lake shared by several countries',
+      'polar area',
+      'unmapped area',
+      'featureCodes ["LK"]',
+      'nearbyLimit above 0',
+    ]);
+    expect(result.notice).not.toContain('set coastalBufferKm');
+  });
+
+  it.each([
+    [
+      'Lake Constance (CH)',
+      { lat: 47.6, lng: 9.4 },
+      { countryCode: 'CH', countryName: 'Switzerland', distance: 0 },
+    ],
+    [
+      'Singapore (SG)',
+      { lat: 1.3, lng: 103.8 },
+      { countryCode: 'SG', countryName: 'Singapore', distance: 0 },
+    ],
+    [
+      'Antarctica (AQ)',
+      { lat: -75, lng: 0 },
+      { countryCode: 'AQ', countryName: 'Antarctica', distance: 0 },
+    ],
+  ])(
+    'emits the empty-adminLevels notice and non-bare format() line for %s',
+    async (_label, coords, body) => {
+      serve({ subdivision: () => jsonResponse(body) });
+      const result = await run({ ...coords, nearbyLimit: 0 });
+      const data = page(result);
+      expect(data.country).toEqual({
+        countryCode: body.countryCode,
+        countryName: body.countryName,
+      });
+      expect(data.adminLevels).toEqual([]);
+      expectInOrder(data.notice, [
+        'no admin division at this point',
+        'geonames_get_children',
+        'geonames_get_countries',
+      ]);
+      const rendered = textOf(result);
+      expect(rendered).toContain('### Admin divisions\nNone returned at this point');
+      expect(rendered).not.toContain('### Admin divisions\nNone recorded.');
+    },
+  );
+
+  it('joins both the coastal-buffer notice and the empty-adminLevels notice when a buffered country has no admin divisions', async () => {
+    serve({
+      subdivision: () =>
+        jsonResponse({
+          countryCode: 'CH',
+          countryName: 'Switzerland',
+          distance: 0.74121928357,
+        }),
+    });
+    const result = await run({ lat: 46.45, lng: 6.6, coastalBufferKm: 20, nearbyLimit: 0 });
+    const data = page(result);
+    expect(data.country).toEqual({
+      countryCode: 'CH',
+      countryName: 'Switzerland',
+      distanceInKm: 0.741,
+    });
+    expect(data.adminLevels).toEqual([]);
+    expectInOrder(data.notice, [
+      'Switzerland (CH) was matched 0.741 km away',
+      'within the 20 km coastal buffer',
+      'no admin division at this point',
+      'geonames_get_children',
+      'geonames_get_countries',
+    ]);
+    expect(textOf(result)).toContain('### Admin divisions\nNone returned at this point');
+  });
+
+  it('leaves normal containment with admin levels and ocean-only points without the empty-adminLevels notice', async () => {
+    serve({ subdivision: () => jsonResponse(SUBDIVISION_PARIS_BODY) });
+    const paris = page(await run({ ...PARIS, nearbyLimit: 0 }));
+    expect(paris).not.toHaveProperty('notice');
+
+    serveOffshore();
+    const sea = page(await run({ ...SEA, nearbyLimit: 0 }));
+    expect(sea.notice).not.toContain('no admin division at this point');
+  });
+
+  it('omits the featureCodes ["LK"] recipe when the call already queried lakes or class H with nearbyLimit > 0', async () => {
+    serveOffshore({
+      ocean: status(15, 'no ocean found'),
+      features: () => jsonResponse(NEARBY_PEAKS_BODY),
+    });
+    const byCode = page(await run({ lat: 46.45, lng: 6.55, featureCodes: ['LK'], nearbyLimit: 5 }));
+    expectInOrder(byCode.notice, [
+      'no country or ocean',
+      'lake shared by several countries',
+      'boundingBox',
+      'coastalBufferKm (up to 50)',
+    ]);
+    expect(byCode.notice).not.toContain('featureCodes ["LK"]');
+
+    const byClass = page(
+      await run({ lat: 46.45, lng: 6.55, featureClasses: ['H'], nearbyLimit: 5 }),
+    );
+    expectInOrder(byClass.notice, ['no country or ocean', 'boundingBox']);
+    expect(byClass.notice).not.toContain('featureCodes ["LK"]');
+
+    // When LK returned 0 rows, the zero-nearby fragment advises raising radiusKm without duplicating the LK recipe.
+    serveOffshore({
+      ocean: status(15, 'no ocean found'),
+      features: () => jsonResponse(EMPTY_GEONAMES_BODY),
+    });
+    const zeroLakes = page(
+      await run({ lat: 46.45, lng: 6.55, featureCodes: ['LK'], nearbyLimit: 5, radiusKm: 5 }),
+    );
+    expect(zeroLakes.notice).not.toContain('featureCodes ["LK"]');
+    expectInOrder(zeroLakes.notice, ['No feature with code LK within 5 km', 'raise radiusKm']);
+
+    // Other side of the guard: nearbyLimit 0 or non-lake featureCodes still emits the LK recipe.
+    const lkZeroLimit = page(
+      await run({ lat: 46.45, lng: 6.55, featureCodes: ['LK'], nearbyLimit: 0 }),
+    );
+    expect(lkZeroLimit.notice).toContain('featureCodes ["LK"]');
+
+    const nonLake = page(
+      await run({ lat: 46.45, lng: 6.55, featureCodes: ['MT'], nearbyLimit: 5 }),
+    );
+    expect(nonLake.notice).toContain('featureCodes ["LK"]');
+  });
+
+  it('documents border lakes and empty-adminLevels causes in output and enrichment descriptions', () => {
+    const { country, adminLevels } = reverseGeocodeTool.output.shape;
+    expect(country.description).toContain('border lakes');
+    expect(adminLevels.description).toContain('outside all of them');
+    expect(reverseGeocodeTool.enrichment?.notice.description).toContain('border lake');
   });
 });

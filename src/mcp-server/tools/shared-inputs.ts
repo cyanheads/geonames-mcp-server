@@ -4,7 +4,8 @@
  * become unset, lists accept a comma-separated string, codes are upper-cased (country
  * codes mapped to alpha-2), and word enums are lower-cased. Also the checks tools run
  * before any request: country codes GeoNames files no feature under, feature filters
- * that intersect to nothing, and the clamp that holds a limit to the tool's cap; and, once
+ * that intersect to nothing, and the clamp that holds a limit to the tool's cap;
+ * upstream query/placeName punctuation and operator normalization; and, once
  * a page is back, the notice fragment naming the territories a country filter also returned.
  * @module mcp-server/tools/shared-inputs
  */
@@ -358,18 +359,22 @@ export const nameContainsInput = blankAsUnset(z.string().max(100).optional()).de
 export const UNSEARCHABLE_NAME_MESSAGE =
   'nameContains has no letter or digit. Names are matched on their letters and digits alone, so this text would match every entry.';
 
-/** The largest `limit` a clamped input accepts; anything above it fails validation as absurd. */
-const LIMIT_CEILING = 1000;
-
 /**
- * A `limit` input for a tool that returns at most `cap` entries a call: 1 to 1,000, `fallback`
- * when omitted or blank. The handler holds a value above `cap` to `cap` with {@link clampLimit}
+ * A `limit` input for a tool that returns at most `cap` entries a call: at least 1, `fallback`
+ * when omitted. The handler holds a value above `cap` to `cap` with {@link clampLimit}
  * instead of rejecting a request it can answer up to the cap.
  */
-export const clampedLimitInput = (cap: number, fallback: number) =>
-  blankAsUnset(z.number().int().min(1).max(LIMIT_CEILING).default(fallback)).describe(
-    `Maximum entries to return, 1 to ${LIMIT_CEILING.toLocaleString('en-US')}. This tool returns at most ${cap} per call: a larger limit is held to ${cap}, and the notice says so when more entries remain. Default ${fallback}.`,
-  );
+export const clampedLimitInput = (cap: number, fallback: number) => {
+  const formattedCap = cap.toLocaleString('en-US');
+  return z
+    .number()
+    .int()
+    .min(1)
+    .default(fallback)
+    .describe(
+      `Maximum entries to return, at least 1. This tool returns at most ${formattedCap} per call: a larger limit is held to ${formattedCap}, and the notice says so when more entries remain. Default ${fallback}.`,
+    );
+};
 
 /** A requested limit held to a tool's cap. */
 export interface ClampedLimit {
@@ -394,23 +399,93 @@ export function clampLimit(requested: number, cap: number, field = 'limit'): Cla
     : { applied: requested };
 }
 
-/** An `offset` input: entries to skip, 0 when omitted or blank. */
+/** An `offset` input: entries to skip, 0 when omitted. */
 export const offsetInput = (max?: number) =>
-  blankAsUnset(
-    (max === undefined ? z.number().int().min(0) : z.number().int().min(0).max(max)).default(0),
-  ).describe(
-    max === undefined
-      ? 'Entries to skip before the first one returned, for paging. Default 0.'
-      : `Entries to skip before the first one returned, for paging, 0 to ${max}. Default 0.`,
-  );
+  (max === undefined ? z.number().int().min(0) : z.number().int().min(0).max(max))
+    .default(0)
+    .describe(
+      max === undefined
+        ? 'Entries to skip before the first one returned, for paging. Default 0.'
+        : `Entries to skip before the first one returned, for paging, 0 to ${max}. Default 0.`,
+    );
 
-/** Lower-cases, decomposes, and strips accents and punctuation for token matching. */
+/**
+ * Lower-cases, decomposes, and strips accents and punctuation for token matching.
+ * Also maps the Unicode modifier letters `ʻ` (U+02BB, ʻokina) and `ʼ` (U+02BC) to spaces,
+ * since `\p{L}` includes category `Lm` while GeoNames spells the same names with ASCII `'`,
+ * curly `‘`, or nothing (`Haʻapai` / `Ha‘apai` / `Haapai`, `ʻEua` / `Eua`).
+ */
 const normalizeForMatch = (value: string): string =>
   value
     .toLowerCase()
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ');
+    .replace(/(?:[^\p{L}\p{N}\s]|[\u02BB\u02BC])/gu, ' ');
+
+/** Typographic apostrophes, single quotes, Hawaiian ʻokina, and acute accent: mapped to `'`. */
+const PRIMARY_APOSTROPHES = /[\u2018\u2019\u201B\u02BB\u00B4]/g;
+
+/** Typographic dashes and the Unicode minus sign (U+2010–U+2014, U+2212): mapped to `-`. */
+export const TYPOGRAPHIC_DASHES = /[\u2010-\u2014\u2212]/g;
+
+/** Query operators GeoNames' `q` parser mis-splits or rejects (`!`, `/`, `;`): mapped to a space. */
+const QUERY_OPERATOR_SPACES = /[!/;]/g;
+
+/** Any operator rewritten in `searchJSON` `q` modes (`!`, `/`, `;`, `&`). */
+const HAS_QUERY_OPERATOR = /[!/;&]/;
+
+/** All `searchJSON` `q` query operators replaced with a space in the zero-hit fallback. */
+const ALL_QUERY_OPERATORS = /[!/;&]/g;
+
+/** Modifier apostrophe `ʼ` (U+02BC) and backtick: kept literal first, mapped to `'` on zero-hit fallback. */
+const FALLBACK_APOSTROPHES = /[\u02BC`]/g;
+
+/** Typographic double quotes (`“`, `”`, `„`): kept literal first, mapped to `"` on zero-hit fallback. */
+const FALLBACK_QUOTES = /[\u201C\u201D\u201E]/g;
+
+/** Runs of whitespace collapsed after operator rewriting. */
+const WHITESPACE_RUN = /\s+/g;
+
+/** Primary and optional zero-hit fallback spelling for an upstream query or `placeName`. */
+export interface NormalizedQuery {
+  /** Fallback spelling to try once on zero hits; omitted when unchanged from `primary` or blank. */
+  fallback?: string;
+  /** Spelling sent on the primary request. */
+  primary: string;
+}
+
+/**
+ * Normalizes typographic punctuation (and, under `rewriteOperators`, `searchJSON` `q` query
+ * operators) into a primary spelling and an optional zero-hit fallback.
+ *
+ * - Stage 1 (always): `’ ‘ ‛ ʻ ´` → `'`; U+2010–U+2014 and U+2212 → `-`.
+ * - Stage 2 (`rewriteOperators` only): `! / ;` → space and `&` → ` and `, whitespace
+ *   collapsed and trimmed; keeps Stage 1 text if that leaves blank.
+ * - Fallback (at most one retry on zero hits): `ʼ` (U+02BC) and `` ` `` → `'`; `“ ” „` → `"`;
+ *   under `rewriteOperators`, `&` → space instead of ` and ` (with `! / ;` → space,
+ *   whitespace collapsed and trimmed). Omitted when blank or equal to `primary`.
+ */
+export function normalizeUpstreamQuery(
+  text: string,
+  options: { rewriteOperators: boolean },
+): NormalizedQuery {
+  const stage1 = text.replace(PRIMARY_APOSTROPHES, "'").replace(TYPOGRAPHIC_DASHES, '-');
+  const rewrite = options.rewriteOperators && HAS_QUERY_OPERATOR.test(stage1);
+  const primary = rewrite
+    ? stage1
+        .replace(QUERY_OPERATOR_SPACES, ' ')
+        .replaceAll('&', ' and ')
+        .replace(WHITESPACE_RUN, ' ')
+        .trim() || stage1
+    : stage1;
+  const fallbackBase = stage1.replace(FALLBACK_APOSTROPHES, "'").replace(FALLBACK_QUOTES, '"');
+  const fallbackCandidate = rewrite
+    ? fallbackBase.replace(ALL_QUERY_OPERATORS, ' ').replace(WHITESPACE_RUN, ' ').trim()
+    : fallbackBase;
+  return fallbackCandidate !== '' && fallbackCandidate !== primary
+    ? { primary, fallback: fallbackCandidate }
+    : { primary };
+}
 
 /**
  * Builds the strict token matcher behind `nameContains`: every word of `query` must

@@ -39,7 +39,7 @@ const HIERARCHIES = [
 const FETCH_CAP = 1000;
 
 /** The most children one page returns; a larger `limit` is held to it. */
-const MAX_LIMIT = 500;
+const MAX_LIMIT = 1000;
 
 const fallbackRule = (tree: ChildHierarchy) =>
   `GeoNames answers with the administrative children when a feature has no ${tree} tree`;
@@ -174,12 +174,12 @@ export const getChildrenTool = tool('geonames_get_children', {
     totalCount: z.number().describe('Children matching nameContains, before paging.'),
     truncated: z.boolean().describe('True when more children remain past this page.'),
     shown: z.number().describe('Children returned on this page.'),
-    cap: z.number().describe('The limit applied: limit as given, or 500 when it asked for more.'),
+    cap: z.number().describe('The limit applied: limit as given, or 1,000 when it asked for more.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance when a tourism or dependency answer is the administrative children, there are no children, nothing matched, the offset is past the end, more pages remain (naming a limit held to 500), or GeoNames holds more children than it returns.',
+        'Guidance when a tourism or dependency answer is the administrative children, there are no children, nothing matched, the offset is past the end, more pages remain (naming a limit held to 1,000), or GeoNames holds more children than it returns.',
       ),
   },
   enrichmentTrailer: { notice: { render: renderNotice } },

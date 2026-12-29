@@ -68,7 +68,7 @@ const DEFAULT_BASE_URL = 'https://secure.geonames.org';
 const ATTEMPT_TIMEOUT_MS = 10_000;
 const LADDER_DEADLINE_MS = 20_000;
 const MAX_QUEUE_WAIT_MS = 10_000;
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_CALLER_PACERS = 256;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -551,15 +551,17 @@ export class GeoNamesService {
     account: GeoNamesAccount,
     ctx: Context,
   ): Promise<PostalCode[]> {
+    const query: [string, string][] = [
+      ['lat', String(params.lat)],
+      ['lng', String(params.lng)],
+      ['radius', String(params.radiusKm)],
+      ['maxRows', String(params.limit)],
+    ];
+    for (const country of params.countries ?? []) query.push(['country', country]);
     return this.#call(
       {
         endpoint: 'findNearbyPostalCodesJSON',
-        params: [
-          ['lat', String(params.lat)],
-          ['lng', String(params.lng)],
-          ['radius', String(params.radiusKm)],
-          ['maxRows', String(params.limit)],
-        ],
+        params: query,
         ttlMs: DAY_MS,
         parse: (payload) =>
           bodyOr(payload, [], (body) => parsePostalCodes(body, 'findNearbyPostalCodesJSON')),

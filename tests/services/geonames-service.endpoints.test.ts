@@ -1047,6 +1047,42 @@ describe('postal endpoints', () => {
     ]);
   });
 
+  it('postalNearby forwards repeated country params when countries is set', async () => {
+    const { fetch, service, account } = setup('findNearbyPostalCodesJSON', POSTAL_NEARBY_BODY);
+    await service.postalNearby(
+      { lat: 47.5596, lng: 7.5886, radiusKm: 10, limit: 10, countries: ['CH', 'FR'] },
+      account,
+      ctx,
+    );
+    const url = requestedUrls(fetch)[0] as URL;
+    expect(url.pathname).toBe('/findNearbyPostalCodesJSON');
+    expect(paramsOf(url)).toEqual([
+      ['lat', '47.5596'],
+      ['lng', '7.5886'],
+      ['radius', '10'],
+      ['maxRows', '10'],
+      ['country', 'CH'],
+      ['country', 'FR'],
+    ]);
+  });
+
+  it('postalNearby caches filtered and unfiltered calls separately, and shares cache across country orderings', async () => {
+    const { fetch, service, account } = setup('findNearbyPostalCodesJSON', POSTAL_NEARBY_BODY);
+    const base = { lat: 47.5596, lng: 7.5886, radiusKm: 10, limit: 10 };
+    await service.postalNearby(base, account, ctx);
+    await service.postalNearby(base, account, ctx);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    await service.postalNearby({ ...base, countries: ['CH', 'FR'] }, account, ctx);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await service.postalNearby({ ...base, countries: ['FR', 'CH'] }, account, ctx);
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    await service.postalNearby({ ...base, countries: ['CH'] }, account, ctx);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('parses rows, with numeric codes as strings and blank admin fields dropped', async () => {
     const { service, account } = setup('postalCodeSearchJSON', POSTAL_SEARCH_BODY);
     const rows = await service.postalSearch({ postalCode: '9', limit: 5, offset: 0 }, account, ctx);
@@ -1119,6 +1155,10 @@ describe('country tables', () => {
         languages: ['en-US', 'es-US', 'haw', 'fr'],
         currencyCode: 'USD',
         postalCodeFormat: '#####-####',
+        postalCodeRegex: '^\\d{5}(-\\d{4})?$',
+        phoneCode: '1',
+        tld: '.us',
+        neighbours: ['CA', 'MX', 'CU'],
         boundingBox: { north: 49.38, south: 24.5393, east: -66.95, west: -125 },
       },
       {
@@ -1132,6 +1172,8 @@ describe('country tables', () => {
         continentName: 'Antarctica',
         areaInSqKm: 14000000,
         languages: [],
+        tld: '.aq',
+        neighbours: [],
         boundingBox: { north: -60.5, south: -90, east: 180, west: -180 },
       },
     ]);

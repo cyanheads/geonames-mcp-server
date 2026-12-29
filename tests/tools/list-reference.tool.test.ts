@@ -151,7 +151,7 @@ describe('input normalization', () => {
     expect(description).not.toMatch(/case-insensitive/i);
   });
 
-  it.each([0, -1, 1001, 1.5, 'many', true, { value: 5 }])(
+  it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, 'many', true, { value: 5 }])(
     'rejects limit %j before any request',
     async (limit) => {
       useService(postalRoute());
@@ -171,20 +171,48 @@ describe('input normalization', () => {
     expect(page(await run({ topic: 'feature_codes', limit: 700 })).shown).toBe(684);
   });
 
-  it('describes the 1,000 ceiling, the 700 cap, and the default', () => {
+  it('describes the 700 cap and the default with no upper ceiling', () => {
     expect(listReferenceTool.input.shape.limit.description).toBe(
-      'Maximum entries to return, 1 to 1,000. This tool returns at most 700 per call: a larger limit is held to 700, and the notice says so when more entries remain. Default 100.',
+      'Maximum entries to return, at least 1. This tool returns at most 700 per call: a larger limit is held to 700, and the notice says so when more entries remain. Default 100.',
     );
   });
 
-  it.each(['', '   ', null])(
-    'reads a blank or null limit and offset (%j) as unset',
-    async (blank) => {
-      const result = page(await run({ topic: 'feature_codes', limit: blank, offset: blank }));
-      expect(result.cap).toBe(100);
-      expect(result.entries[0]?.code).toBe('ADM1');
-    },
-  );
+  it.each(['', null])('reads an empty or null limit and offset (%j) as unset', async (blank) => {
+    const result = page(await run({ topic: 'feature_codes', limit: blank, offset: blank }));
+    expect(result.cap).toBe(100);
+    expect(result.entries[0]?.code).toBe('ADM1');
+  });
+
+  it('accepts canonical numeric strings on limit and offset and rejects whitespace or non-canonical forms', async () => {
+    expect(page(await run({ topic: 'feature_codes', limit: '5', offset: '2' }))).toMatchObject({
+      cap: 5,
+      shown: 5,
+    });
+    expect(page(await run({ topic: 'feature_codes', limit: ' 5 ', offset: ' 2 ' }))).toMatchObject({
+      cap: 5,
+      shown: 5,
+    });
+    for (const bad of [
+      ' ',
+      '  ',
+      '   ',
+      '\t\n',
+      '5.5',
+      '05',
+      '5 km',
+      '1e3',
+      '0x10',
+      '-0',
+      '1.50',
+    ]) {
+      expect(errorOf(await run({ topic: 'feature_codes', limit: bad })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+      expect(errorOf(await run({ topic: 'feature_codes', offset: bad })).code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+    }
+  });
 
   it.each(['', ' '])('reads a blank featureClass (%j) as unset', async (blank) => {
     const result = page(await run({ topic: 'feature_codes', featureClass: blank, limit: 700 }));
@@ -621,7 +649,7 @@ describe('a limit above the 700 cap', () => {
     expect(allText(result)).not.toContain('capped');
   });
 
-  it.each([701, 1000])(
+  it.each([701, 1000, 1001])(
     'holds limit %i to 700 and names the clamp before the next offset',
     async (limit) => {
       useService(postalRoute(postalRows(750)));
