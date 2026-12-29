@@ -1,6 +1,6 @@
 # geonames-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 00:27:00
+Generated on: 2026-12-29 01:18:11
 
 ```text
 geonames-mcp-server/
@@ -26,6 +26,7 @@ geonames-mcp-server/
 ├── changelog/
 │   ├── 0.1.x/
 │   ├── 0.2.x/
+│   ├── 0.3.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
