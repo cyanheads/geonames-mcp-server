@@ -69,14 +69,29 @@ export interface PlaceTimezone {
 
 /** An alternate name of a place (pseudo-language entries are split out). */
 export interface AlternateName {
+  from?: string;
+  isColloquial?: boolean;
+  isHistoric?: boolean;
   isPreferredName?: boolean;
   isShortName?: boolean;
   lang?: string;
   name: string;
+  to?: string;
 }
 
 /** The GeoNames pseudo-languages that carry an external identifier, in display order. */
-export const IDENTIFIER_TYPES = ['iata', 'icao', 'faac', 'tcid', 'unlc', 'wkdt'] as const;
+export const IDENTIFIER_TYPES = [
+  'iata',
+  'icao',
+  'faac',
+  'tcid',
+  'unlc',
+  'wkdt',
+  'nuts',
+  'lauc',
+  'uicn',
+  'geoid',
+] as const;
 
 /** External identifier carried as a GeoNames pseudo-language alternate name. */
 export interface ExternalIdentifier {
@@ -164,7 +179,7 @@ export interface PostalCode {
   postalCode: string;
 }
 
-/** A `countryInfoJSON` row. */
+/** A `countryInfoJSON` row, joined with the bundled `countryInfo.txt` supplement. */
 export interface CountryInfo {
   areaInSqKm?: number;
   boundingBox: BoundingBox;
@@ -179,8 +194,12 @@ export interface CountryInfo {
   isoAlpha3: string;
   isoNumeric?: string;
   languages: string[];
+  neighbours?: string[];
+  phoneCode?: string;
   population?: number;
   postalCodeFormat?: string;
+  postalCodeRegex?: string;
+  tld?: string;
 }
 
 /** A `postalCodeCountryInfoJSON` row. */
@@ -278,4 +297,6 @@ export interface PostalSearchParams {
 }
 
 /** `findNearbyPostalCodesJSON` parameters. */
-export type PostalNearbyParams = NearbyParams;
+export interface PostalNearbyParams extends NearbyParams {
+  countries?: readonly string[] | undefined;
+}

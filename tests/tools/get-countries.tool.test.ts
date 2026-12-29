@@ -49,8 +49,12 @@ interface Country {
   isoAlpha3: string;
   isoNumeric?: string;
   languages: string[];
+  neighbours?: string[];
+  phoneCode?: string;
   population?: number;
   postalCodeFormat?: string;
+  postalCodeRegex?: string;
+  tld?: string;
 }
 
 interface Page {
@@ -351,13 +355,13 @@ describe('Kosovo, which has no ISO numeric code', () => {
     serveWithKosovo();
     const rows = tableRows(textOf(await run({ countries: 'XK' })));
     expect(rows[2]).toBe(
-      '| XK / XKX / — / KV | Kosovo | 831053 | Pristina | Europe (EU) | 1,845,300 | 10,908 | sq, sr | EUR | Not available | 43.2676851730001 / 41.857641001 / 21.7898670000001 / 20.014284 |',
+      '| XK / XKX / — / KV | Kosovo | 831053 | Pristina | Europe (EU) | 1,845,300 | 10,908 | sq, sr | EUR | Not available | ^(\\\\d{5})$ | Not available | Not available | RS, AL, MK, ME | 43.2676851730001 / 41.857641001 / 21.7898670000001 / 20.014284 |',
     );
   });
 });
 
 describe('paging and notices', () => {
-  it.each([[0], [1001], [-1], [1.5], ['all'], [true], [{ value: 5 }]])(
+  it.each([[0], [-1], [1.5], [Number.MAX_SAFE_INTEGER + 1], ['all'], [true], [{ value: 5 }]])(
     'rejects limit %j before any request',
     async (limit) => {
       const fetchFake = serve();
@@ -366,9 +370,9 @@ describe('paging and notices', () => {
     },
   );
 
-  it('describes the 1,000 ceiling, the 250 cap, and the default', () => {
+  it('describes the 250 cap and the default with no upper ceiling', () => {
     expect(getCountriesTool.input.shape.limit.description).toBe(
-      'Maximum entries to return, 1 to 1,000. This tool returns at most 250 per call: a larger limit is held to 250, and the notice says so when more entries remain. Default 50.',
+      'Maximum entries to return, at least 1. This tool returns at most 250 per call: a larger limit is held to 250, and the notice says so when more entries remain. Default 50.',
     );
   });
 
@@ -382,10 +386,29 @@ describe('paging and notices', () => {
     expect(successOf<Page>(await run({ limit: 250 })).cap).toBe(250);
   });
 
-  it.each(['', '  '])('reads a blank limit and offset (%j) as the defaults', async (blank) => {
+  it.each(['', null])(
+    'reads an empty or null limit and offset (%j) as the defaults',
+    async (blank) => {
+      serve();
+      const page = successOf<Page>(await run({ limit: blank, offset: blank }));
+      expect(page).toMatchObject({ cap: 50, shown: 5 });
+    },
+  );
+
+  it('accepts canonical numeric strings on limit and offset and rejects whitespace or non-canonical forms', async () => {
     serve();
-    const page = successOf<Page>(await run({ limit: blank, offset: blank }));
-    expect(page).toMatchObject({ cap: 50, shown: 5 });
+    expect(successOf<Page>(await run({ limit: '2', offset: '1' }))).toMatchObject({
+      cap: 2,
+      shown: 2,
+    });
+    expect(successOf<Page>(await run({ limit: ' 2 ', offset: ' 1 ' }))).toMatchObject({
+      cap: 2,
+      shown: 2,
+    });
+    for (const bad of [' ', '  ', '\t\n', '5.5', '05', '5 km', '1e3', '0x10', '-0', '1.50']) {
+      expect(errorOf(await run({ limit: bad })).code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(errorOf(await run({ offset: bad })).code).toBe(JsonRpcErrorCode.InvalidParams);
+    }
   });
 
   it('continues a truncated page with nextOffset and a counted notice', async () => {
@@ -495,7 +518,7 @@ describe('a limit above the 250 cap', () => {
     expect(allText(result)).not.toContain('capped');
   });
 
-  it.each([251, 1000])(
+  it.each([251, 1000, 1001])(
     'holds limit %i to 250 and names the clamp before the next offset when the table holds more',
     async (limit) => {
       serve(countryTable(251));
@@ -567,6 +590,10 @@ describe('the country table', () => {
       languages: ['en-US', 'es-US', 'haw', 'fr'],
       currencyCode: 'USD',
       postalCodeFormat: '#####-####',
+      postalCodeRegex: '^\\d{5}(-\\d{4})?$',
+      phoneCode: '1',
+      tld: '.us',
+      neighbours: ['CA', 'MX', 'CU'],
       boundingBox: { north: 49.38, south: 24.5393, east: -66.95, west: -125 },
     });
   });
@@ -585,6 +612,8 @@ describe('the country table', () => {
       continentName: 'Antarctica',
       areaInSqKm: 14000000,
       languages: [],
+      tld: '.aq',
+      neighbours: [],
       boundingBox: { north: -60.5, south: -90, east: 180, west: -180 },
     });
   });
@@ -601,11 +630,13 @@ describe('the country table', () => {
         continentCode: 'AN',
         continentName: 'Antarctica',
         languages: [],
+        tld: '.bv',
+        neighbours: [],
         boundingBox: { north: -54.4, south: -54.46, east: 3.49, west: 3.34 },
       },
     ]);
     expect(tableRows(textOf(result))[2]).toBe(
-      '| BV / BVT / — / — | Bouvet Island | 3371123 | Not available | Antarctica (AN) | Not available | Not available | Not available | Not available | Not available | -54.4 / -54.46 / 3.49 / 3.34 |',
+      '| BV / BVT / — / — | Bouvet Island | 3371123 | Not available | Antarctica (AN) | Not available | Not available | Not available | Not available | Not available | Not available | Not available | .bv | None | -54.4 / -54.46 / 3.49 / 3.34 |',
     );
   });
 
@@ -774,7 +805,7 @@ describe('format()', () => {
     const rows = tableRows(textOf(result));
     expect(rows).toHaveLength(page.countries.length + 2);
     expect(rows[0]).toBe(
-      '| Codes (alpha-2 / alpha-3 / numeric / FIPS) | Name | geonameId | Capital | Continent | Population | Area (km²) | Languages | Currency | Postal format | Bounding box (N / S / E / W) |',
+      '| Codes (alpha-2 / alpha-3 / numeric / FIPS) | Name | geonameId | Capital | Continent | Population | Area (km²) | Languages | Currency | Postal format | Postal regex | Calling code | TLD | Neighbours | Bounding box (N / S / E / W) |',
     );
     page.countries.forEach((country, index) => {
       const row = rows[index + 2] ?? '';
@@ -785,7 +816,7 @@ describe('format()', () => {
       expect(row).toContain(`${north} / ${south} / ${east} / ${west}`);
     });
     expect(rows[6]).toBe(
-      '| US / USA / 840 / US | United States | 6252001 | Washington | North America (NA) | 327,167,434 | 9,629,091 | en-US, es-US, haw, fr | USD | #####-#### | 49.38 / 24.5393 / -66.95 / -125 |',
+      '| US / USA / 840 / US | United States | 6252001 | Washington | North America (NA) | 327,167,434 | 9,629,091 | en-US, es-US, haw, fr | USD | #####-#### | ^\\\\d{5}(-\\\\d{4})?$ | 1 | .us | CA, MX, CU | 49.38 / 24.5393 / -66.95 / -125 |',
     );
   });
 
@@ -793,7 +824,7 @@ describe('format()', () => {
     serve();
     const rows = tableRows(textOf(await run({ countries: 'AQ' })));
     expect(rows[2]).toBe(
-      '| AQ / ATA / 010 / AY | Antarctica | 6697173 | Not available | Antarctica (AN) | Not available | 14,000,000 | Not available | Not available | Not available | -60.5 / -90 / 180 / -180 |',
+      '| AQ / ATA / 010 / AY | Antarctica | 6697173 | Not available | Antarctica (AN) | Not available | 14,000,000 | Not available | Not available | Not available | Not available | Not available | .aq | None | -60.5 / -90 / 180 / -180 |',
     );
   });
 
@@ -819,11 +850,12 @@ describe('format()', () => {
     expect(rows[3]).toContain(' | ### ## | ');
   });
 
-  it('escapes the pipes of a postal format so the row keeps its cells', async () => {
+  it('escapes the pipes of a postal format and postal regex so the row keeps its cells', async () => {
     serve();
     const rows = tableRows(textOf(await run({ countries: 'GB' })));
     expect(rows[2]).toContain('@# #@@\\|@## #@@\\|@@# #@@');
-    expect((rows[2] ?? '').replace(/\\\|/g, '').split('|')).toHaveLength(13);
+    expect(rows[2]).toContain('\\[Gg\\]\\[Ii\\]\\[Rr\\]\\\\s?0\\[Aa\\]{2})\\|');
+    expect((rows[2] ?? '').replace(/\\\|/g, '').split('|')).toHaveLength(17);
   });
 
   it('names the unknown codes and the next offset', async () => {
@@ -869,6 +901,97 @@ describe('format()', () => {
     expect(rendered).not.toContain('<img');
     expect(rendered).not.toContain(bidi);
     const cells = (tableRows(rendered)[2] ?? '').replace(/\\\|/g, '').split('|');
-    expect(cells).toHaveLength(13);
+    expect(cells).toHaveLength(17);
+  });
+
+  it('renders neighbours, calling code, TLD, and postal-code regex from the bundled supplement, distinguishing None from Not available', async () => {
+    serve({
+      geonames: [
+        COUNTRY_TABLE_BODY.geonames[1], // DE
+        {
+          continent: 'EU',
+          capital: 'Nicosia',
+          languages: 'el-CY,tr-CY,en',
+          geonameId: 146669,
+          south: 34.571869,
+          isoAlpha3: 'CYP',
+          north: 35.701347,
+          fipsCode: 'CY',
+          population: '1189265',
+          east: 34.597916,
+          isoNumeric: '196',
+          areaInSqKm: '9250.0',
+          countryCode: 'CY',
+          west: 32.273026,
+          countryName: 'Cyprus',
+          continentName: 'Europe',
+          currencyCode: 'EUR',
+          postalCodeFormat: '####',
+        },
+        COUNTRY_TABLE_WITH_KOSOVO_BODY.geonames.at(-1), // XK
+        {
+          ...COUNTRY_SPARSE_BODY.geonames[0],
+          countryCode: 'XX',
+          isoAlpha3: 'XXX',
+          countryName: 'Syntheticland',
+          geonameId: 9999999,
+        },
+      ],
+    });
+    const result = await run({});
+    const page = successOf<Page>(result);
+    const byCode = Object.fromEntries(page.countries.map((c) => [c.countryCode, c]));
+
+    expect(byCode.DE).toMatchObject({
+      neighbours: ['CH', 'PL', 'NL', 'DK', 'BE', 'CZ', 'LU', 'FR', 'AT'],
+      phoneCode: '49',
+      tld: '.de',
+      postalCodeRegex: '^(\\d{5})$',
+    });
+    expect(byCode.CY).toMatchObject({
+      neighbours: [],
+      phoneCode: '357',
+      tld: '.cy',
+      postalCodeRegex: '^(?:CY-?)*(\\d{4})$',
+    });
+    expect(byCode.XK).toMatchObject({
+      neighbours: ['RS', 'AL', 'MK', 'ME'],
+      postalCodeRegex: '^(\\d{5})$',
+    });
+    expect(byCode.XK).not.toHaveProperty('phoneCode');
+    expect(byCode.XK).not.toHaveProperty('tld');
+    expect(byCode.XK).not.toHaveProperty('postalCodeFormat');
+
+    expect(byCode.XX).not.toHaveProperty('neighbours');
+    expect(byCode.XX).not.toHaveProperty('phoneCode');
+    expect(byCode.XX).not.toHaveProperty('tld');
+    expect(byCode.XX).not.toHaveProperty('postalCodeRegex');
+
+    const rows = tableRows(textOf(result));
+    expect(rows[0]).toBe(
+      '| Codes (alpha-2 / alpha-3 / numeric / FIPS) | Name | geonameId | Capital | Continent | Population | Area (km²) | Languages | Currency | Postal format | Postal regex | Calling code | TLD | Neighbours | Bounding box (N / S / E / W) |',
+    );
+    expect(rows[2]).toContain(
+      '| ##### | ^(\\\\d{5})$ | 49 | .de | CH, PL, NL, DK, BE, CZ, LU, FR, AT |',
+    );
+    expect(rows[3]).toContain('| #### | ^(?:CY-?)\\*(\\\\d{4})$ | 357 | .cy | None |');
+    expect(rows[4]).toContain(
+      '| Not available | ^(\\\\d{5})$ | Not available | Not available | RS, AL, MK, ME |',
+    );
+    expect(rows[5]).toContain(
+      '| Not available | Not available | Not available | Not available | Not available |',
+    );
+  });
+
+  it('describes phoneCode verbatim format and postalCodeRegex independence in the tool and output schema', () => {
+    expect(getCountriesTool.description).toContain('bordering countries');
+    expect(getCountriesTool.description).toContain('calling code');
+    expect(getCountriesTool.description).toContain('TLD');
+    expect(getCountriesTool.description).toContain('regex');
+    const shape = getCountriesTool.output.shape.countries.element.shape;
+    expect(shape.phoneCode.description).toContain('+1-809 and 1-829');
+    expect(shape.postalCodeRegex.description).toContain('Independent of postalCodeFormat');
+    expect(shape.neighbours.description).toContain('Empty array');
+    expect(shape.tld.description).toContain('.de');
   });
 });

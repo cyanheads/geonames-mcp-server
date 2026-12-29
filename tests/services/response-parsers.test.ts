@@ -529,7 +529,7 @@ describe('parsePlace', () => {
     expect(place.alternateNames.at(-1)).toEqual({ name: 'Emerald City' });
   });
 
-  it.each(['faac', 'icao', 'tcid'] as const)(
+  it.each(['faac', 'icao', 'tcid', 'nuts', 'lauc', 'uicn', 'geoid'] as const)(
     'recognizes the %s identifier pseudo-language',
     (lang) => {
       const place = parsePlace({
@@ -542,6 +542,92 @@ describe('parsePlace', () => {
       expect(place.alternateNames).toEqual([]);
     },
   );
+
+  it('keeps name-like pseudo-languages (abbr, phon, piny, fr_1793) in alternateNames', () => {
+    const place = parsePlace({
+      geonameId: 2951839,
+      name: 'Bavaria',
+      toponymName: 'Bayern',
+      alternateNames: [
+        { name: 'DE2', lang: 'nuts' },
+        { name: '09162000', lang: 'lauc' },
+        { name: '8503000', lang: 'uicn' },
+        { name: '17620', lang: 'geoid' },
+        { name: 'BY', lang: 'abbr' },
+        { name: 'ˈbaɪ̯ɐn', lang: 'phon' },
+        { name: 'Běijīng', lang: 'piny' },
+        { name: 'Commune-Affranchie', lang: 'fr_1793' },
+      ],
+    });
+    expect(place.identifiers).toEqual([
+      { type: 'nuts', value: 'DE2' },
+      { type: 'lauc', value: '09162000' },
+      { type: 'uicn', value: '8503000' },
+      { type: 'geoid', value: '17620' },
+    ]);
+    expect(place.alternateNames).toEqual([
+      { name: 'BY', lang: 'abbr' },
+      { name: 'ˈbaɪ̯ɐn', lang: 'phon' },
+      { name: 'Běijīng', lang: 'piny' },
+      { name: 'Commune-Affranchie', lang: 'fr_1793' },
+    ]);
+  });
+
+  it('preserves historic, colloquial, and date metadata on alternateNames and prunes blank from/to', () => {
+    const place = parsePlace({
+      geonameId: 498817,
+      name: 'St Petersburg',
+      toponymName: 'Saint Petersburg',
+      alternateNames: [
+        { name: 'Leningrad', lang: 'en', isHistoric: true, from: '1924', to: '1991' },
+        { name: 'Peterburg', lang: 'en', isColloquial: true },
+        { name: 'Bombay', lang: 'en', isHistoric: true, from: '', to: '1995' },
+        { name: 'Nur-Sultan', lang: 'en', isHistoric: true, from: '2019-03-23', to: '2022-09-17' },
+        {
+          name: 'Pantruche',
+          lang: 'fr',
+          isColloquial: true,
+          isHistoric: true,
+          from: '   ',
+          to: '\t',
+        },
+        {
+          name: 'Current',
+          lang: 'en',
+          isHistoric: false,
+          isColloquial: false,
+          from: '1991',
+          to: '',
+        },
+      ],
+    });
+    expect(place.alternateNames).toEqual([
+      { name: 'Leningrad', lang: 'en', isHistoric: true, from: '1924', to: '1991' },
+      { name: 'Peterburg', lang: 'en', isColloquial: true },
+      { name: 'Bombay', lang: 'en', isHistoric: true, to: '1995' },
+      { name: 'Nur-Sultan', lang: 'en', isHistoric: true, from: '2019-03-23', to: '2022-09-17' },
+      { name: 'Pantruche', lang: 'fr', isColloquial: true, isHistoric: true },
+      { name: 'Current', lang: 'en', isHistoric: false, isColloquial: false, from: '1991' },
+    ]);
+  });
+
+  it.each([
+    ['non-boolean isHistoric', { name: 'Leningrad', lang: 'en', isHistoric: 'true' }],
+    ['non-boolean isColloquial', { name: 'Peterburg', lang: 'en', isColloquial: 1 }],
+    ['non-string from', { name: 'Leningrad', lang: 'en', from: 1924 }],
+    ['non-string to', { name: 'Leningrad', lang: 'en', to: 1991 }],
+  ])('rejects an alternateName with %s as upstream_unexpected_shape', (_label, entry) => {
+    expect(
+      reasonOfThrow(() =>
+        parsePlace({
+          geonameId: 1,
+          name: 'n',
+          toponymName: 'n',
+          alternateNames: [entry],
+        }),
+      ).reason,
+    ).toBe('upstream_unexpected_shape');
+  });
 
   it('keeps the Wikipedia URL as received, without adding a scheme', () => {
     const place = parsePlace({
@@ -1010,6 +1096,48 @@ describe('parseCountries', () => {
       expect(kosovo).not.toHaveProperty('isoNumeric');
     },
   );
+
+  it('joins bundled countryInfo.txt supplement onto active countries and omits it for unlisted codes', () => {
+    const [us, aq] = parseCountries(COUNTRY_INFO_BODY);
+    expect(us).toMatchObject({
+      countryCode: 'US',
+      neighbours: ['CA', 'MX', 'CU'],
+      phoneCode: '1',
+      tld: '.us',
+      postalCodeRegex: '^\\d{5}(-\\d{4})?$',
+    });
+    expect(aq).toMatchObject({
+      countryCode: 'AQ',
+      neighbours: [],
+      tld: '.aq',
+    });
+    expect(aq).not.toHaveProperty('phoneCode');
+    expect(aq).not.toHaveProperty('postalCodeRegex');
+
+    const [kosovo] = parseCountries({ geonames: [COUNTRY_KOSOVO_ROW] });
+    expect(kosovo).toMatchObject({
+      countryCode: 'XK',
+      neighbours: ['RS', 'AL', 'MK', 'ME'],
+      postalCodeRegex: '^(\\d{5})$',
+    });
+    expect(kosovo).not.toHaveProperty('phoneCode');
+    expect(kosovo).not.toHaveProperty('tld');
+
+    // Mutating a parsed neighbours list never mutates the bundled table.
+    us?.neighbours?.push('ZZ');
+    const [usAgain] = parseCountries(COUNTRY_INFO_BODY);
+    expect(usAgain?.neighbours).toEqual(['CA', 'MX', 'CU']);
+
+    for (const code of ['XX', '__proto__', 'constructor']) {
+      const [unlisted] = parseCountries({
+        geonames: [{ ...COUNTRY_KOSOVO_ROW, countryCode: code }],
+      });
+      expect(unlisted).not.toHaveProperty('neighbours');
+      expect(unlisted).not.toHaveProperty('phoneCode');
+      expect(unlisted).not.toHaveProperty('tld');
+      expect(unlisted).not.toHaveProperty('postalCodeRegex');
+    }
+  });
 });
 
 describe('parsePostalCountries', () => {

@@ -10,6 +10,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getPlaceTool } from '@/mcp-server/tools/definitions/get-place.tool.js';
 import { getGeoNamesService } from '@/services/geonames/geonames-service.js';
+import { readLine } from '../fixtures/commonmark.js';
 import {
   CALLER_USERNAME,
   GET_ASIA_BODY,
@@ -41,10 +42,14 @@ type Input = Parameters<typeof runToolContract<typeof getPlaceTool>>[1];
 interface Place {
   adminLevels: { code?: string; geonameId?: number; level: number; name?: string }[];
   alternateNames: {
+    from?: string;
+    isColloquial?: boolean;
+    isHistoric?: boolean;
     isPreferredName?: boolean;
     isShortName?: boolean;
     lang?: string;
     name: string;
+    to?: string;
   }[];
   asciiName?: string;
   boundingBox?: { east: number; north: number; south: number; west: number };
@@ -336,30 +341,110 @@ describe('the record', () => {
     expect(place.identifiers.map((entry) => entry.type)).toEqual(['iata', 'unlc', 'wkdt']);
   });
 
-  it('routes every identifier pseudo-language into identifiers', async () => {
+  it('routes every identifier pseudo-language into identifiers, including nuts, lauc, uicn, and geoid', async () => {
     serve({
       ...GET_SEATTLE_BODY,
       alternateNames: [
         { name: 'KSEA', lang: 'icao' },
         { name: 'SEA', lang: 'faac' },
         { name: 'YYZ', lang: 'tcid' },
+        { name: 'DE2', lang: 'nuts' },
+        { name: '09162000', lang: 'lauc' },
+        { name: '8503000', lang: 'uicn' },
+        { name: '17620', lang: 'geoid' },
+        { name: 'BY', lang: 'abbr' },
+        { name: 'ˈbaɪ̯ɐn', lang: 'phon' },
+        { name: 'Běijīng', lang: 'piny' },
+        { name: 'Commune-Affranchie', lang: 'fr_1793' },
       ],
     });
-    expect(placeOf(await run({ geonameId: '5809844' })).identifiers).toEqual([
+    const result = await run({ geonameId: '5809844' });
+    const place = placeOf(result);
+    expect(place.identifiers).toEqual([
       { type: 'icao', value: 'KSEA' },
       { type: 'faac', value: 'SEA' },
       { type: 'tcid', value: 'YYZ' },
+      { type: 'nuts', value: 'DE2' },
+      { type: 'lauc', value: '09162000' },
+      { type: 'uicn', value: '8503000' },
+      { type: 'geoid', value: '17620' },
     ]);
+    expect(place.alternateNames.map((entry) => entry.lang)).toEqual([
+      'abbr',
+      'phon',
+      'piny',
+      'fr_1793',
+    ]);
+    const rendered = textOf(result);
+    expect(rendered).toContain('- NUTS (nuts): DE2');
+    expect(rendered).toContain('- LAU (lauc): 09162000');
+    expect(rendered).toContain('- UIC station number (uicn): 8503000');
+    expect(rendered).toContain('- US GEOID (geoid): 17620');
   });
 
-  it('keeps a false preferred or short flag as received', async () => {
+  it('keeps uicn/nuts/lauc/geoid in identifiers when nameLanguages filters alternateNames (Zürich HB)', async () => {
     serve({
       ...GET_SEATTLE_BODY,
-      alternateNames: [{ name: 'Sea-Tac', lang: 'en', isPreferredName: false, isShortName: true }],
+      geonameId: 6324510,
+      name: 'Zürich HB',
+      toponymName: 'Hauptbahnhof Zürich',
+      alternateNames: [
+        { name: '8503000', lang: 'uicn' },
+        { name: 'CHZRH', lang: 'unlc' },
+        { name: 'Q224494', lang: 'wkdt' },
+        { name: 'ZLP', lang: 'iata' },
+        { name: 'ZUE', lang: 'abbr' },
+        { name: 'Zürich HB', lang: 'en', isShortName: true },
+        { name: 'Hauptbahnhof Zürich', lang: 'de' },
+      ],
     });
-    expect(placeOf(await run({ geonameId: '5809844' })).alternateNames).toEqual([
-      { name: 'Sea-Tac', lang: 'en', isPreferredName: false, isShortName: true },
+    const result = await run({ geonameId: '6324510', nameLanguages: ['en'] });
+    const place = placeOf(result);
+    expect(place.identifiers).toEqual([
+      { type: 'uicn', value: '8503000' },
+      { type: 'unlc', value: 'CHZRH' },
+      { type: 'wkdt', value: 'Q224494' },
+      { type: 'iata', value: 'ZLP' },
     ]);
+    expect(place.alternateNames).toEqual([{ name: 'Zürich HB', lang: 'en', isShortName: true }]);
+    expect(textOf(result)).toContain('- UIC station number (uicn): 8503000');
+  });
+
+  it('describes NUTS, LAU, UIC station number, and US GEOID in the tool and schema descriptions', () => {
+    for (const label of ['NUTS', 'LAU', 'UIC station number', 'US GEOID']) {
+      expect(getPlaceTool.description).toContain(label);
+      expect(
+        getPlaceTool.output.shape.place.unwrap().shape.identifiers.element.shape.type.description,
+      ).toContain(label);
+    }
+  });
+
+  it('keeps a false preferred, short, colloquial, or historic flag in structuredContent only', async () => {
+    serve({
+      ...GET_SEATTLE_BODY,
+      alternateNames: [
+        {
+          name: 'Sea-Tac',
+          lang: 'en',
+          isPreferredName: false,
+          isShortName: true,
+          isColloquial: false,
+          isHistoric: false,
+        },
+      ],
+    });
+    const result = await run({ geonameId: '5809844' });
+    expect(placeOf(result).alternateNames).toEqual([
+      {
+        name: 'Sea-Tac',
+        lang: 'en',
+        isPreferredName: false,
+        isShortName: true,
+        isColloquial: false,
+        isHistoric: false,
+      },
+    ]);
+    expect(textOf(result)).toContain('- Sea-Tac — en (short)');
   });
 
   it('builds the admin chain from codes, names, and ids, skipping levels with none', async () => {
@@ -781,12 +866,93 @@ describe('format()', () => {
     expect(rendered).not.toContain('ADM1');
   });
 
-  it('renders each flag combination of an alternate name', async () => {
+  it('renders each flag and date-span combination of an alternate name in deterministic order', async () => {
     serve({
       ...GET_SEATTLE_BODY,
-      alternateNames: [{ name: 'Both', lang: 'en', isPreferredName: true, isShortName: true }],
+      alternateNames: [
+        { name: 'Both', lang: 'en', isPreferredName: true, isShortName: true },
+        { name: 'Leningrad', lang: 'en', isHistoric: true, from: '1924', to: '1991' },
+        { name: 'Petrograd', lang: 'en', isHistoric: true, from: '1914', to: '1924' },
+        { name: 'Peterburg', lang: 'en', isColloquial: true },
+        { name: 'Bombay', lang: 'en', isHistoric: true, from: '', to: '1995' },
+        { name: 'Nur-Sultan', lang: 'en', isHistoric: true, from: '2019-03-23', to: '2022-09-17' },
+        { name: 'Bombay', lang: 'es', isPreferredName: true, isHistoric: true },
+        {
+          name: 'Macedonia',
+          lang: 'en',
+          isShortName: true,
+          isHistoric: true,
+          from: '1991',
+          to: '2019',
+        },
+        { name: 'Pantruche', lang: 'fr', isColloquial: true, isHistoric: true, from: '', to: '' },
+        { name: 'SinceHistoric', lang: 'en', isHistoric: true, from: '1991', to: '' },
+        { name: 'SinceOnly', lang: 'en', from: '1991' },
+        { name: 'UntilOnly', lang: 'en', to: '1995' },
+        { name: 'SpanOnly', lang: 'en', from: '1924', to: '1991' },
+        {
+          name: 'AllFlags',
+          lang: 'en',
+          isPreferredName: true,
+          isShortName: true,
+          isColloquial: true,
+          isHistoric: true,
+          from: '1924',
+          to: '1991',
+        },
+        { name: 'Plain', lang: 'en' },
+      ],
     });
-    expect(textOf(await run({ geonameId: '5809844' }))).toContain('- Both — en (preferred, short)');
+    const result = await run({ geonameId: '5809844' });
+    const alternateLines = textOf(result).split('### Alternate names (15)\n')[1]?.split('\n');
+    expect(alternateLines).toEqual([
+      '- Both — en (preferred, short)',
+      '- Leningrad — en (historic, 1924 to 1991)',
+      '- Petrograd — en (historic, 1914 to 1924)',
+      '- Peterburg — en (colloquial)',
+      '- Bombay — en (historic, until 1995)',
+      '- Nur-Sultan — en (historic, 2019-03-23 to 2022-09-17)',
+      '- Bombay — es (preferred, historic)',
+      '- Macedonia — en (short, historic, 1991 to 2019)',
+      '- Pantruche — fr (colloquial, historic)',
+      '- SinceHistoric — en (historic, from 1991)',
+      '- SinceOnly — en (from 1991)',
+      '- UntilOnly — en (until 1995)',
+      '- SpanOnly — en (1924 to 1991)',
+      '- AllFlags — en (preferred, short, colloquial, historic, 1924 to 1991)',
+      '- Plain — en',
+    ]);
+  });
+
+  it('escapes hostile from and to values via inlineText() in format() while keeping them raw in structuredContent', async () => {
+    const bidi = String.fromCodePoint(0x202e);
+    const hostileFrom = `1924 *bold* [x](http://e.test) <img src=x>${bidi}`;
+    const hostileTo = `1991\r\n## Injected _it_ \`code\``;
+    serve({
+      ...GET_SEATTLE_BODY,
+      alternateNames: [
+        { name: 'Leningrad', lang: 'en', isHistoric: true, from: hostileFrom, to: hostileTo },
+      ],
+    });
+    const result = await run({ geonameId: '5809844' });
+    expect(placeOf(result).alternateNames[0]).toEqual({
+      name: 'Leningrad',
+      lang: 'en',
+      isHistoric: true,
+      from: hostileFrom,
+      to: hostileTo,
+    });
+    const rendered = textOf(result);
+    const line = rendered.split('### Alternate names (1)\n')[1] ?? '';
+    expect(line).not.toContain('\n');
+    expect(line).not.toContain('\r');
+    expect(line).not.toContain(bidi);
+    expect(line).not.toContain('<img');
+    expect(readLine(line, 'commonmark')).toMatchObject({
+      blocks: ['bullet_list_open', 'list_item_open', 'list_item_close', 'bullet_list_close'],
+      live: [],
+      text: 'Leningrad — en (historic, 1924 *bold* [x](http://e.test) <img src=x> to 1991  ## Injected _it_ `code`)',
+    });
   });
 
   it('prints a scheme-less Wikipedia URL with https and any other scheme as inert text', async () => {

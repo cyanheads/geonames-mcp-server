@@ -42,7 +42,7 @@ const number = (value: number | undefined): string =>
 export const getCountriesTool = tool('geonames_get_countries', {
   title: 'GeoNames country facts',
   description:
-    "Get GeoNames country facts — ISO alpha-2, alpha-3, and numeric codes, FIPS code, geonameId, capital, population, area in km², continent, languages, currency, postal-code format, and GeoNames' bounding box for the country (a rectangle that can take in neighboring land and leave out outlying territory) — for the countries named, a continent, or all 250. The geonameId anchors geonames_get_children (a country's first-level divisions) and geonames_get_hierarchy. The full table is fetched once a day (1 GeoNames credit) and cached.",
+    "Get GeoNames country facts — ISO alpha-2, alpha-3, and numeric codes, FIPS code, geonameId, capital, population, area in km², continent, languages, currency, bordering countries, calling code, internet TLD, postal-code format and regex, and GeoNames' bounding box for the country (a rectangle that can take in neighboring land and leave out outlying territory) — for the countries named, a continent, or all 250. The geonameId anchors geonames_get_children (a country's first-level divisions) and geonames_get_hierarchy. The full table is fetched once a day (1 GeoNames credit) and cached.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     countries: listInput(
@@ -121,6 +121,30 @@ export const getCountriesTool = tool('geonames_get_countries', {
               .optional()
               .describe(
                 'Postal-code pattern (# a digit, @ a letter). Absent for countries without postal codes.',
+              ),
+            postalCodeRegex: z
+              .string()
+              .optional()
+              .describe(
+                'Postal-code validation regex as GeoNames publishes it in countryInfo.txt. Independent of postalCodeFormat: either field can be present while the other is absent.',
+              ),
+            phoneCode: z
+              .string()
+              .optional()
+              .describe(
+                'International calling code as GeoNames publishes it in countryInfo.txt: usually bare digits without a leading + (49, 1), sometimes +country-area (+1-246) or multiple codes (+1-809 and 1-829). Absent where GeoNames lists none.',
+              ),
+            tld: z
+              .string()
+              .optional()
+              .describe(
+                'Country-code top-level internet domain (such as .de). Absent where GeoNames lists none (such as Kosovo).',
+              ),
+            neighbours: z
+              .array(z.string().describe('ISO 3166-1 alpha-2 code of a bordering country.'))
+              .optional()
+              .describe(
+                'Bordering countries by ISO 3166-1 alpha-2 code, from GeoNames countryInfo.txt. Empty array when the country has no listed neighbours (such as islands); absent only when the country is not in the bundled table.',
               ),
             boundingBox: z
               .object({
@@ -266,8 +290,8 @@ export const getCountriesTool = tool('geonames_get_countries', {
       lines.push('No countries on this page.');
     } else {
       lines.push(
-        '| Codes (alpha-2 / alpha-3 / numeric / FIPS) | Name | geonameId | Capital | Continent | Population | Area (km²) | Languages | Currency | Postal format | Bounding box (N / S / E / W) |',
-        '|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|',
+        '| Codes (alpha-2 / alpha-3 / numeric / FIPS) | Name | geonameId | Capital | Continent | Population | Area (km²) | Languages | Currency | Postal format | Postal regex | Calling code | TLD | Neighbours | Bounding box (N / S / E / W) |',
+        '|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|:---|',
       );
       for (const country of result.countries) {
         const codes = [
@@ -277,6 +301,12 @@ export const getCountriesTool = tool('geonames_get_countries', {
           country.fipsCode ?? '—',
         ].join(' / ');
         const { north, south, east, west } = country.boundingBox;
+        const neighbours =
+          country.neighbours === undefined
+            ? 'Not available'
+            : country.neighbours.length === 0
+              ? 'None'
+              : tableCell(country.neighbours.join(', '));
         const cells = [
           tableCell(codes),
           tableCell(country.countryName),
@@ -288,6 +318,10 @@ export const getCountriesTool = tool('geonames_get_countries', {
           country.languages.length > 0 ? tableCell(country.languages.join(', ')) : 'Not available',
           tableCell(country.currencyCode ?? 'Not available'),
           tableCell(country.postalCodeFormat ?? 'Not available'),
+          tableCell(country.postalCodeRegex ?? 'Not available'),
+          tableCell(country.phoneCode ?? 'Not available'),
+          tableCell(country.tld ?? 'Not available'),
+          neighbours,
           `${north} / ${south} / ${east} / ${west}`,
         ];
         lines.push(`| ${cells.join(' | ')} |`);

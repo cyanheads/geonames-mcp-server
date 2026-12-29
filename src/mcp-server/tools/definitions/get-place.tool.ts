@@ -24,6 +24,10 @@ const IDENTIFIER_LABELS: Record<ExternalIdentifier['type'], string> = {
   tcid: 'TC',
   unlc: 'UN/LOCODE',
   wkdt: 'Wikidata',
+  nuts: 'NUTS',
+  lauc: 'LAU',
+  uicn: 'UIC station number',
+  geoid: 'US GEOID',
 };
 
 /** RFC 4647 basic filtering: the range matches the tag itself or any tag it prefixes at a `-`. */
@@ -42,7 +46,7 @@ const orNotAvailable = (value: string | number | undefined): string =>
 export const getPlaceTool = tool('geonames_get_place', {
   title: 'Get a GeoNames place',
   description:
-    "Fetch the full GeoNames record for one geonameId: coordinates, feature type, the admin chain with each level's code, name, and geonameId, timezone, bounding box, recorded and DEM elevation, population, Wikipedia URL, names in other languages, postal codes, and external identifiers (IATA, ICAO, UN/LOCODE, Wikidata). Take the geonameId from geonames_search_places, geonames_reverse_geocode, geonames_get_children, or geonames_get_countries. An unknown id returns found: false. Costs 1 GeoNames credit; repeat lookups are cached.",
+    "Fetch the full GeoNames record for one geonameId: coordinates, feature type, the admin chain with each level's code, name, and geonameId, timezone, bounding box, recorded and DEM elevation, population, Wikipedia URL, names in other languages, postal codes, and external identifiers (IATA, ICAO, UN/LOCODE, Wikidata, NUTS, LAU, UIC station number, US GEOID). Take the geonameId from geonames_search_places, geonames_reverse_geocode, geonames_get_children, or geonames_get_countries. An unknown id returns found: false. Costs 1 GeoNames credit; repeat lookups are cached.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     geonameId: geonameIdInput,
@@ -190,6 +194,28 @@ export const getPlaceTool = tool('geonames_get_place', {
                   .boolean()
                   .optional()
                   .describe('True when GeoNames marks this a short name.'),
+                isColloquial: z
+                  .boolean()
+                  .optional()
+                  .describe('True when GeoNames marks this a colloquial or informal name.'),
+                isHistoric: z
+                  .boolean()
+                  .optional()
+                  .describe(
+                    'True when GeoNames marks this a historic name no longer in current use.',
+                  ),
+                from: z
+                  .string()
+                  .optional()
+                  .describe(
+                    'Start of the period when the name was used, as GeoNames records it (a year such as 1924 or an ISO date such as 2019-03-23). Absent when GeoNames sends none or a blank string.',
+                  ),
+                to: z
+                  .string()
+                  .optional()
+                  .describe(
+                    'End of the period when the name was used, as GeoNames records it (a year such as 1991 or an ISO date such as 2022-09-17). Absent when GeoNames sends none or a blank string.',
+                  ),
               })
               .describe('One alternate name.'),
           )
@@ -209,7 +235,7 @@ export const getPlaceTool = tool('geonames_get_place', {
                 type: z
                   .enum(IDENTIFIER_TYPES)
                   .describe(
-                    'Identifier scheme: iata airport, icao airport, faac FAA airport, tcid Transport Canada airport, unlc UN/LOCODE, wkdt Wikidata.',
+                    'Identifier scheme: iata airport, icao airport, faac FAA airport, tcid Transport Canada airport, unlc UN/LOCODE, wkdt Wikidata, nuts EU NUTS, lauc EU LAU, uicn UIC station number, geoid US GEOID.',
                   ),
                 value: z.string().describe('The identifier.'),
               })
@@ -392,9 +418,21 @@ export const getPlaceTool = tool('geonames_get_place', {
       lines.push('', `### Alternate names (${place.alternateNames.length})`);
       if (place.alternateNames.length === 0) lines.push('None returned.');
       for (const entry of place.alternateNames) {
-        const flags = [entry.isPreferredName && 'preferred', entry.isShortName && 'short'].filter(
-          Boolean,
-        );
+        const span =
+          entry.from !== undefined && entry.to !== undefined
+            ? `${inlineText(entry.from)} to ${inlineText(entry.to)}`
+            : entry.from !== undefined
+              ? `from ${inlineText(entry.from)}`
+              : entry.to !== undefined
+                ? `until ${inlineText(entry.to)}`
+                : undefined;
+        const flags = [
+          entry.isPreferredName && 'preferred',
+          entry.isShortName && 'short',
+          entry.isColloquial && 'colloquial',
+          entry.isHistoric && 'historic',
+          span,
+        ].filter(Boolean);
         lines.push(
           `- ${blockStartText(entry.name)} — ${entry.lang === undefined ? 'untagged' : inlineText(entry.lang)}${flags.length > 0 ? ` (${flags.join(', ')})` : ''}`,
         );

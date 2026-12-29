@@ -12,6 +12,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { countrySupplementFor } from './country-supplement.js';
 import {
   type AdminLevel,
   type AlternateName,
@@ -225,6 +226,10 @@ const AlternateNameSchema = z.looseObject({
   lang: z.string().optional(),
   isPreferredName: z.boolean().optional(),
   isShortName: z.boolean().optional(),
+  isHistoric: z.boolean().optional(),
+  isColloquial: z.boolean().optional(),
+  from: z.string().optional(),
+  to: z.string().optional(),
 });
 
 const PlaceRecordSchema = ToponymRowSchema.extend({
@@ -326,6 +331,10 @@ export function parsePlace(body: Body): PlaceRecord {
           lang: text(entry.lang),
           isPreferredName: entry.isPreferredName,
           isShortName: entry.isShortName,
+          isColloquial: entry.isColloquial,
+          isHistoric: entry.isHistoric,
+          from: text(entry.from),
+          to: text(entry.to),
         }),
       );
     }
@@ -526,12 +535,13 @@ const CountryRowSchema = z.looseObject({
 
 const CountryListSchema = z.looseObject({ geonames: z.array(CountryRowSchema) });
 
-/** `countryInfoJSON` (all 250 rows). */
+/** `countryInfoJSON` (all 250 rows), joined with the bundled `countryInfo.txt` supplement. */
 export function parseCountries(body: Body): CountryInfo[] {
   const { geonames } = validate(body, 'geonames', CountryListSchema, 'countryInfoJSON');
   return geonames.map((row) => {
     const box = boundingBox(row);
     if (box === undefined) throw upstreamUnexpectedShape('countryInfoJSON');
+    const supplement = countrySupplementFor(row.countryCode);
     return prune<CountryInfo>({
       countryCode: row.countryCode,
       countryName: row.countryName,
@@ -550,6 +560,10 @@ export function parseCountries(body: Body): CountryInfo[] {
         .filter(Boolean),
       currencyCode: text(row.currencyCode),
       postalCodeFormat: text(row.postalCodeFormat),
+      postalCodeRegex: supplement?.postalCodeRegex,
+      phoneCode: supplement?.phoneCode,
+      tld: supplement?.tld,
+      neighbours: supplement === undefined ? undefined : [...supplement.neighbours],
       boundingBox: box,
     });
   });
