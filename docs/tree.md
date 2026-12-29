@@ -1,6 +1,6 @@
 # geonames-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 21:08:04
+Generated on: 2026-12-29 00:27:00
 
 ```text
 geonames-mcp-server/
@@ -138,7 +138,6 @@ geonames-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -163,6 +162,7 @@ geonames-mcp-server/
 │   ├── services/
 │   │   └── geonames/
 │   │       ├── country-codes.ts
+│   │       ├── country-supplement.ts
 │   │       ├── feature-codes.ts
 │   │       ├── geonames-service.ts
 │   │       ├── response-cache.ts
@@ -188,6 +188,7 @@ geonames-mcp-server/
 │   │   └── upstream-errors.test.ts
 │   ├── shared/
 │   │   ├── country-codes.test.ts
+│   │   ├── country-supplement.test.ts
 │   │   ├── feature-codes.test.ts
 │   │   ├── inline-text.test.ts
 │   │   ├── server-config.test.ts

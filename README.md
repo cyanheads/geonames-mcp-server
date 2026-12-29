@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.2.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/geonames-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/geonames-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/geonames-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.2.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/geonames-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/geonames-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/geonames-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -41,17 +41,17 @@ The [GeoNames](https://www.geonames.org/) gazetteer: 13M+ places worldwide, link
 | `geonames_get_children` | Direct children of a feature in the administrative, tourism, or dependency tree |
 | `geonames_reverse_geocode` | Country and admin subdivisions (or the ocean) for a coordinate, plus the nearest places or features and an optional timezone |
 | `geonames_find_postal_codes` | Postal codes by code, by place name, or near a coordinate |
-| `geonames_get_countries` | Country facts: ISO and FIPS codes, `geonameId`, capital, population, area, languages, currency, postal-code format |
+| `geonames_get_countries` | Country facts: ISO and FIPS codes, `geonameId`, capital, population, area, languages, currency, bordering countries, calling code, TLD, postal-code format and regex |
 | `geonames_list_reference` | Feature classes, feature codes, and the countries with postal-code data |
 
 ## Capability reference
 
 ### `geonames_search_places` <sub>tool</sub>
 
-- `query` (up to 200 characters) compared per `match`: `name_required` (default), `any_field`, `exact_name`, or `name_prefix`; filters `countries` (up to 10, by ISO alpha-2, alpha-3, or numeric code), `adminCode1`–`adminCode4`, `featureClasses`, `featureCodes` (up to 20), `cities` (`cities1000` / `cities5000` / `cities15000`), and `boundingBox` (`west` above `east` crosses the 180° meridian, and the notice gives the longitude span). A call needs `query` or one of `countries`, `featureClasses`, `featureCodes`, `boundingBox`
+- `query` (up to 200 characters) compared per `match`: `name_required` (default), `any_field`, `exact_name`, or `name_prefix`; typographic quotes and dashes are normalized (and in `name_required`/`any_field`, query operators `! / ;` become spaces and `&` becomes `and`), with at most one zero-hit fallback retry for modifier apostrophes, backticks, double quotes, or non-English ampersands. Filters: `countries` (up to 10, by ISO alpha-2, alpha-3, or numeric code), `adminCode1`–`adminCode4`, `featureClasses`, `featureCodes` (up to 20), `cities` (`cities1000` / `cities5000` / `cities15000`), and `boundingBox` (`west` above `east` crosses the 180° meridian, and the notice gives the longitude span). A call needs `query` or one of `countries`, `featureClasses`, `featureCodes`, `boundingBox`
 - A listed country also returns the territories GeoNames files under it (`GB` also returns IM, GG, JE, and GS), each place under its own `countryCode`; the notice names any country on the page that `countries` does not list
 - `adminCode1`–`adminCode4` search inside an admin division by its GeoNames code, as `geonames_search_places`, `geonames_get_place`, and `geonames_reverse_geocode` return it in `adminLevels` (`countries: ["US"], adminCode1: "TX", featureCodes: ["AIRP"]` lists Texas airports). Codes are case-insensitive and zero padding counts (`02`, not `2`); they are not ISO 3166-2 or postal codes (Bavaria is `02`, not `BY`). Each needs exactly one country, and levels 2–4 need `adminCode1`
-- `limit` 1–1,000 (default 10), held to 100 per call with a notice when more remain; `offset` 0–5000; `orderBy` `relevance`, `population` (largest first), or `elevation` (highest recorded elevation first, not SRTM3 DEM; cannot be combined with `match: name_prefix`; omitted uses GeoNames' own order); `nameLanguage` (2- or 3-letter ISO 639 code or `local`) localizes `name`, `countryName`, `adminName1`, and `adminLevels[].name` while `toponymName` stays default
+- `limit` at least 1 (default 10), held to 1,000 per call with a notice when more remain; `offset` 0–5000; `orderBy` `relevance`, `population` (largest first), or `elevation` (highest recorded `elevationInMeters` first, not SRTM3 DEM — unrecorded features sort behind lower recorded ones, with a notice when higher features may appear later; cannot be combined with `match: name_prefix`; omitted uses GeoNames' own order); `nameLanguage` (2- or 3-letter ISO 639 code or `local`) localizes `name`, `countryName`, `adminName1`, and `adminLevels[].name` while `toponymName` stays default
 - Each row carries `adminLevels` (levels 1–5 with codes, names, and `geonameId`s, alongside `adminCode1`, `adminName1`, and `iso3166_2`) plus optional `elevationInMeters` (recorded) and `demElevationInMeters` (SRTM3 DEM); returns `totalCount`, `effectiveQuery`, and `nextOffset`
 - `featureClasses`, `featureCodes`, and `cities` (class P only) intersect: with both lists set, each code's class must be listed and each listed class needs a code; beside `cities`, only class P and its codes. Anything else fails as `feature_filter_mismatch`
 - Fails before any request with `query_or_filter_required`, `query_required`, `unknown_country_code`, `unknown_feature_code`, `admin_code_unscoped`, `feature_filter_mismatch`, `invalid_bounding_box`, or `elevation_order_unsupported`
@@ -61,7 +61,7 @@ The [GeoNames](https://www.geonames.org/) gazetteer: 13M+ places worldwide, link
 ### `geonames_get_place` <sub>tool</sub>
 
 - One `geonameId`; an unknown id returns `found: false` with `guidance`
-- Returns `adminLevels` 1–5 (code, name, `geonameId`), timezone (UTC offsets on 1 January and 1 July), bounding box, recorded and DEM elevation, population, Wikipedia URL, `alternateNames`, `postalCodes`, `links`, and `identifiers` (IATA, ICAO, FAA, Transport Canada, UN/LOCODE, Wikidata)
+- Returns `adminLevels` 1–5 (code, name, `geonameId`), timezone (UTC offsets on 1 January and 1 July), bounding box, recorded and DEM elevation, population, Wikipedia URL, `alternateNames` (with preferred, short, colloquial, and historic flags plus historical `from`/`to` date spans), `postalCodes`, `links`, and `identifiers` (IATA, ICAO, FAA, Transport Canada, UN/LOCODE, Wikidata, NUTS, LAU, UIC station number, US GEOID)
 - The timezone is the zone GeoNames associates with the record. On a record with no country (an ocean, a sea, a continent) a notice says so and gives the `geonames_reverse_geocode` call for the time at its coordinates
 - `postalCodes` lists the codes GeoNames links to the feature, which can be fewer than `geonames_find_postal_codes` returns for the place
 - `nameLanguages` (up to 20 tags; `zh` also matches `zh-CN`) filters `alternateNames` only
@@ -80,17 +80,17 @@ The [GeoNames](https://www.geonames.org/) gazetteer: 13M+ places worldwide, link
 - `hierarchy`: `administrative` (default), `tourism` (islands, coasts, and their municipalities; almost all in Spain), or `dependency` (a country's dependent territories). Children are mostly admin divisions (class A) and populated places (class P); continents and coasts are class L, islands class T
 - Optional `nameLanguage` (2- or 3-letter ISO 639 code or `local`) localizes `name` and `adminName1` while `toponymName` stays default, so `nameContains` matches either form; for `tourism` and `dependency`, the secondary administrative comparison omits `lang` to reuse one cached administrative list across languages
 - GeoNames answers a `tourism` or `dependency` request with the administrative children when the feature has no such tree. The tool compares the two lists and sets `sameAsAdministrative`, with a notice, when they match; the rows stay, since a real tree can match too
-- Fetches up to 1,000 children per parent once and caches them, so `nameContains`, `limit` (1–1,000, default 100, held to 500 per call with a notice when more remain), and `offset` cost no extra credits; a notice says when GeoNames lists more. A `nameContains` with no letter or digit fails before any request as `name_contains_unsearchable`
+- Fetches up to 1,000 children per parent once and caches them, so `nameContains`, `limit` (at least 1, default 100, held to 1,000 per call with a notice when more remain), and `offset` cost no extra credits; a notice says when GeoNames lists more. A `nameContains` with no letter or digit fails before any request as `name_contains_unsearchable`
 - An unknown id returns `found: false`; a leaf returns an empty `children` list with a notice
 
 ---
 
 ### `geonames_reverse_geocode` <sub>tool</sub>
 
-- `lat` / `lng` resolve to `country` and `adminLevels` (down to ADM5, each with its `geonameId` and ISO 3166-2 subdivision code where one exists) or, offshore, the `ocean`
+- `lat` / `lng` resolve to `country` and `adminLevels` (down to ADM5, each with its `geonameId` and ISO 3166-2 subdivision code where one exists) or, offshore, the `ocean`. When no country or ocean matches (such as a border lake, polar area, or unmapped area), the notice suggests `featureCodes: ["LK"]` with `nearbyLimit` above 0 or a bounding-box search; when a country matches with empty `adminLevels` at the point, it points to `geonames_get_children`
 - `coastalBufferKm` (0–50, default 0) matches the nearest country within that distance when none contains the point, for harbor, pier, and shoreline fixes; a buffered match carries `country.distanceInKm`, and the nearby and timezone lookups keep the exact point
-- `nearby` lists the nearest populated places (`nearbyLimit` 0–1,000, default 5, held to 50 per call with a notice when more lie within the radius; `radiusKm` up to 300, default 20; optional `cities` tier) or, when `featureClasses` / `featureCodes` is set, the nearest features of that type; `nearbyKind` says which. `featureClasses` and `featureCodes` intersect
-- When more than 50 lie within the radius, the notice prints the `geonames_search_places` call, with a `boundingBox` enclosing the radius, that lists them, up to the search's 5,100-row reach. The search returns rows by relevance, not distance, so read every page and keep the rows within `radiusKm`
+- `nearby` lists the nearest populated places (`nearbyLimit` at least 0, default 5, held to 499 per call with a notice when more lie within the radius; `radiusKm` up to 300, default 20; optional `cities` tier) or, when `featureClasses` / `featureCodes` is set, the nearest features of that type; `nearbyKind` says which. `featureClasses` and `featureCodes` intersect
+- When more than 499 lie within the radius, the notice prints the `geonames_search_places` call, with a `boundingBox` enclosing the radius, that lists them, up to the search's 6,000-row reach. The search returns rows by relevance, not distance, so read every page and keep the rows within `radiusKm`
 - Fails before any request with `conflicting_filters` (`cities` with a feature filter), `unknown_feature_code`, or `feature_filter_mismatch` (a code whose class is not listed, or a listed class with no code)
 - `includeTimezone` adds the IANA id, UTC offsets, local time, sunrise, and sunset (offsets only offshore, where both dates are reported at the standard offset)
 
@@ -98,10 +98,11 @@ The [GeoNames](https://www.geonames.org/) gazetteer: 13M+ places worldwide, link
 
 ### `geonames_find_postal_codes` <sub>tool</sub>
 
-- `mode`: `code` (needs `postalCode`), `place_name` (needs `placeName`), or `nearby` (needs `lat` and `lng`; `radiusKm` up to 30, default 10); a missing field, or `countries` or an `offset` above 0 in `nearby`, fails as `mode_fields_mismatch`
-- `countries` filter for `code` and `place_name`, by ISO alpha-2, alpha-3, or numeric code (the 250 country codes plus the retired `AN`, `CS`, and `YU`; any other, such as `EL` or `ZZZ`, fails as `unknown_country_code`)
+- `mode`: `code` (needs `postalCode`), `place_name` (needs `placeName`), or `nearby` (needs `lat` and `lng`; `radiusKm` up to 30, default 10); a missing required field, or an `offset` above 0 in `nearby`, fails as `mode_fields_mismatch`
+- `countries` filter works in all modes (`code`, `place_name`, and `nearby`), by ISO alpha-2, alpha-3, or numeric code (the 250 country codes plus the retired `AN`, `CS`, and `YU`; any other, such as `EL` or `ZZZ`, fails as `unknown_country_code`). In `nearby`, GeoNames can still prepend the query point's own polygon-resolved postal area at distance 0 even when `countries` excludes it; the tool keeps row 1 and flags it in the notice
 - A listed country also returns the territories GeoNames files under it (`GB` also returns IM, JE, and GG), each postal code under its own `countryCode`; the notice names any country on the page that `countries` does not list
-- `limit` 1–1,000 (default 10), held to 100 per call with a notice when more remain; `code` and `place_name` page with `offset` 0–5000 and return `nextOffset` while more rows remain below offset 5000; GeoNames reports no total, so `truncated` says whether more rows exist, never how many
+- `placeName` matches GeoNames' local spellings (such as `Praha` for `Prague`): typographic quotes and dashes are normalized (with at most one zero-hit fallback retry, and `postalCode` normalizes typographic dashes to `-`), and when an English exonym misses or returns mismatched places at `offset` 0, a notice suggests `geonames_search_places` with `nameLanguage: "local"`
+- `limit` at least 1 (default 10), held to 499 per call with a notice when more remain; `code` and `place_name` page with `offset` 0–5000 and return `nextOffset` while more rows remain below offset 5000; GeoNames reports no total, so `truncated` says whether more rows exist, never how many
 - Covers 122 countries; Ireland returns only Eircode routing keys and Malta only letter prefixes
 - Admin codes on postal rows come from the postal dataset and can differ from the gazetteer's (Bavaria is `BY` here, `02` in search), so they are not `geonames_search_places` filters
 
@@ -109,15 +110,15 @@ The [GeoNames](https://www.geonames.org/) gazetteer: 13M+ places worldwide, link
 
 ### `geonames_get_countries` <sub>tool</sub>
 
-- Up to 250 `countries` by ISO alpha-2, alpha-3, or numeric code, a `continent`, `nameContains`, or no filter for all 250; `limit` 1–1,000 (default 50), held to 250 per call, with `offset`; a `nameContains` with no letter or digit fails before any request as `name_contains_unsearchable`
-- Rows carry ISO and FIPS codes, `geonameId` (the starting point for `geonames_get_children`), capital, population, area, continent, languages, currency, postal-code format, and GeoNames' bounding box for the country (a rectangle that can take in neighboring land and leave out outlying territory); unknown codes land in `notFound`
+- Up to 250 `countries` by ISO alpha-2, alpha-3, or numeric code, a `continent`, `nameContains`, or no filter for all 250; `limit` at least 1 (default 50), held to 250 per call, with `offset`; a `nameContains` with no letter or digit fails before any request as `name_contains_unsearchable`
+- Rows carry ISO and FIPS codes, `geonameId` (the starting point for `geonames_get_children`), capital, population, area, continent, languages, currency, bordering countries (`neighbours`), calling code (`phoneCode`), internet TLD (`tld`), postal-code format and regex (`postalCodeRegex`), and GeoNames' bounding box for the country (a rectangle that can take in neighboring land and leave out outlying territory); unknown codes land in `notFound`
 
 ---
 
 ### `geonames_list_reference` <sub>tool</sub>
 
 - `topic`: `feature_classes` (9), `feature_codes` (684, filterable by `featureClass`), or `postal_countries` (122, with each country's code range and count); `featureClass` with another topic fails as `filter_not_applicable`
-- `nameContains`, `limit` 1–1,000 (default 100, held to 700 per call, which fits every topic), and `offset`; feature classes and codes are bundled and spend no credits. A `nameContains` with no letter or digit fails before any request as `name_contains_unsearchable`
+- `nameContains`, `limit` at least 1 (default 100, held to 700 per call, which fits every topic), and `offset`; feature classes and codes are bundled and spend no credits. A `nameContains` with no letter or digit fails before any request as `name_contains_unsearchable`
 
 ## Features
 
@@ -139,9 +140,9 @@ Agent-friendly output:
 Known limitations:
 
 - **Shared quota on a shared deployment.** All callers without their own username share the server account's 1,000 credits an hour. A burst of reverse geocodes (up to 7 credits each) can exhaust it, and GeoNames does not say when the window resets.
-- **Search and postal searches reach only offset 5000** on the free tier, and a page holds at most 100 rows, so a result set is reachable up to its 5,100th row. Nearby postal lookups do not page: they return the nearest 100, which in a dense city covers little ground (0.19 km in central London).
+- **Search and postal searches reach only offset 5000** on the free tier. A search page holds at most 1,000 rows (reachable up to its 6,000th row), and a postal search page holds at most 499 rows (reachable up to its 5,499th row). Nearby postal lookups do not page: they return the nearest 499, which in a dense city covers little ground (under 0.5 km in central London).
 - **Children cap at 1,000 per parent.**
-- **Postal data covers 122 countries.** Ireland and Malta return only code prefixes. US nearby lookups place the first row at the query point rather than the ZIP centroid.
+- **Postal data covers 122 countries.** Ireland and Malta return only code prefixes. In polygon-resolved areas (such as US, CA, MX, and PR), nearby lookups place the first row at the query point (distance 0) rather than the postal-code centroid, and can still prepend it even when `countries` excludes that country. Postal places are stored under local spellings (`Praha` for `Prague`), so English exonyms can miss or return partial matches.
 - **Nearby radius tops out at 300 km** for places and features and 30 km for postal codes, GeoNames' free-tier ceilings.
 - **Coastal points can resolve to the ocean without a buffer.** By default only a country that contains the point matches, so a harbor or shoreline point just outside the outline returns the sea while its nearby places are on land. Set `coastalBufferKm` (up to 50) to match the nearest country instead; in a strait that can be either shore.
 - **Microstates and enclaves can resolve to the surrounding country.** A point inside Vatican City returns Italy.
@@ -149,7 +150,7 @@ Known limitations:
 - **Offshore timezones are offsets only.** No IANA id, local time, sunrise, or sunset is available at sea, and both dated offsets are the standard offset (open water has no DST).
 - **A place record's timezone is GeoNames' association, not a lookup at its coordinates.** On a record with no country it can be far off (South Pacific Ocean carries Pacific/Tongatapu, +13), and a country-bearing record can still carry another country's zone, as some Antarctic seas do. `geonames_reverse_geocode` with `includeTimezone` gives the time at a point.
 - **`exact_name` matches alternate and historical names**, so a result's `name` can differ from the query: "Springfield" can return Plattsburg or Palmyra, MO.
-- **Data is community-edited and provided "as is".** Many features have no recorded population or elevation.
+- **Data is community-edited and provided "as is".** Many features have no recorded population or elevation (so `orderBy: "elevation"` sorts unrecorded features behind lower recorded ones).
 
 ## Getting started
 
@@ -191,9 +192,10 @@ A free account gets 1,000 credits an hour and 10,000 a day. Cached lookups spend
 
 | Tool | Credits per call |
 |:---|:---|
-| `geonames_search_places`, `geonames_get_place`, `geonames_get_hierarchy` | 1 |
+| `geonames_search_places` | 1 (2 when a zero-hit fallback retry runs for typographic quotes, modifier apostrophes, backticks, or non-English ampersands, unless cached) |
+| `geonames_get_place`, `geonames_get_hierarchy` | 1 |
 | `geonames_get_children` | 1; 2 for `tourism` or `dependency` when the parent's administrative list is not cached |
-| `geonames_find_postal_codes` | 1 (`code`, `place_name`; a miss with `countries` adds 1 for the postal coverage list unless it is cached); 2 (`nearby`) |
+| `geonames_find_postal_codes` | 1 (`code`, `place_name`; +1 for a zero-hit `placeName` fallback retry or `offset > 0` probe when needed, unless cached); 2 (`nearby`); any mode with `countries` adds 1 for the postal coverage list when no postal code matches `countries` at offset 0 (unless cached) |
 | `geonames_reverse_geocode` | 1 for containment (with or without `coastalBufferKm`), plus 3 for nearest populated places or 4 for nearest features, 1 for the ocean when no country contains the point or lies within the buffer, and 1 for the timezone |
 | `geonames_get_countries` | 1 a day; the country table is cached |
 | `geonames_list_reference` | 0 for `feature_classes` and `feature_codes`; 1 a day for `postal_countries` |
@@ -224,7 +226,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 
@@ -269,7 +271,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | `src/index.ts` | `createApp()` entry point: server instructions, tool registration, GeoNames service setup and teardown. |
 | `src/config` | `GEONAMES_USERNAME` parsing and validation with Zod. |
 | `src/mcp-server/tools` | The eight tool definitions (`*.tool.ts`) and the inputs they share (`shared-inputs.ts`). |
-| `src/services/geonames` | GeoNames service: fetch boundary, status mapping, retry, per-account pacing, response cache, parsers, and the bundled feature-code and country-code tables. |
+| `src/services/geonames` | GeoNames service: fetch boundary, status mapping, retry, per-account pacing, response cache, parsers, and the bundled feature-code, country-code, and country-supplement tables. |
 | `src/utils` | Inline-text sanitizer for GeoNames-authored and caller-echoed text in `format()` output and the enrichment trailer renders. |
 | `tests/` | Unit and integration tests, mirroring the `src/` structure. |
 | `docs/design.md` | Design notes: tool surface, credential model, upstream behavior. |
